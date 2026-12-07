@@ -61,10 +61,10 @@ jobs:
           APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
           echo "App compilada en: $APP"
           xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
-          sleep 8
+          xcrun simctl bootstatus "$SIM_UDID" -b
           xcrun simctl install "$SIM_UDID" "$APP"
           xcrun simctl launch "$SIM_UDID" com.yax.musix.iphone || true
-          sleep 12
+          sleep 18
           mkdir -p capturas
           xcrun simctl io "$SIM_UDID" screenshot capturas/musyx-$(date +%Y%m%d-%H%M).png
           ls -la capturas/
