@@ -11,37 +11,36 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Xcode y simulador de destino
+      - name: Xcode (solo en la nube de GitHub)
+        if: runner.environment == 'github-hosted'
         run: |
-          UDID=""
           for X in $(ls -d /Applications/Xcode_*.app | sort -V -r); do
-            echo "Probando $X"
-            sudo xcode-select -s "$X/Contents/Developer"
-            DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
-            UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
-            if [ -n "$UDID" ]; then echo "Xcode elegido: $X"; break; fi
-            UDID=""
+            sudo xcode-select -s "$X/Contents/Developer" && break
           done
           xcodebuild -version
+
+      - name: Simulador de destino
+        run: |
+          xcodebuild -version
+          UDID=""
+          DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
+          UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
           if [ -z "$UDID" ]; then
-            echo "showdestinations no dio ningun iPhone; buscando dispositivo existente o creandolo"
-            UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ph=[(k,x["udid"]) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x["name"]]; print(ph[0][1] if ph else "")')
-            if [ -z "$UDID" ]; then
-              RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")]); print(r[0]["identifier"])')
-              echo "Runtime elegido (mas antiguo disponible): $RUNTIME"
-              for TYPE in com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimDeviceType.iPhone-16e; do
-                UDID=$(xcrun simctl create "MusyxCI-$TYPE" "$TYPE" "$RUNTIME" 2>/dev/null) && break
-                UDID=""
-              done
-            fi
+            UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ph=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x["name"]]; print(ph[0] if ph else "")')
+          fi
+          if [ -z "$UDID" ]; then
+            RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")]); print(r[0]["identifier"])')
+            for TYPE in com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimDeviceType.iPhone-16e; do
+              UDID=$(xcrun simctl create "MusyxCI" "$TYPE" "$RUNTIME" 2>/dev/null) && break
+              UDID=""
+            done
           fi
           if [ -z "$UDID" ]; then echo "NO HAY SIMULADOR UTILIZABLE"; exit 1; fi
           echo "Simulador elegido: $UDID"
-          xcrun simctl list devices available | grep -i iphone | head -5 || true
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
 
       - name: Resolver paquetes Swift
