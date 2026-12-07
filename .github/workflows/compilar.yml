@@ -49,10 +49,11 @@ jobs:
       - name: Compilar para simulador de iPhone (sin firma)
         run: |
           set -o pipefail
+          rm -rf build/DerivedData
           xcodebuild -project Musyx.xcodeproj -scheme Musyx -configuration Debug \
             -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -derivedDataPath build/DerivedData \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-log.txt | tail -200
+            ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-log.txt | tail -200
 
       - name: Arrancar la app en el simulador y capturar
         if: success()
