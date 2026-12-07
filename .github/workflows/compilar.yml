@@ -23,7 +23,7 @@ jobs:
           xcodebuild -version
           DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
           echo "$DESTS" | grep "iOS Simulator" | head -12 || true
-          UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-Fa-f-]+).*/\1/')
+          UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
           if [ -z "$UDID" ]; then
             echo "Ningun simulador elegible segun showdestinations; creando uno en el runtime mas nuevo"
             RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")], reverse=True); print(r[0]["identifier"])')
