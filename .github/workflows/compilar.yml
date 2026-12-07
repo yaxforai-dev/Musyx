@@ -21,15 +21,7 @@ jobs:
           xcodebuild -version
           RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")], reverse=True); print(r[0]["identifier"])')
           echo "Runtime elegido: $RUNTIME"
-          UDID=$(xcrun simctl list devices available -j | python3 - "$RUNTIME" <<'PY'
-          import json,sys
-          rt=sys.argv[1]
-          d=json.load(sys.stdin)["devices"]
-          for dev in d.get(rt, []):
-              if dev.get("isAvailable") and "iPhone" in dev["name"]:
-                  print(dev["udid"]); break
-          PY
-          )
+          UDID=$(xcrun simctl list devices available -j | RUNTIME="$RUNTIME" python3 -c 'import json,sys,os; rt=os.environ["RUNTIME"]; d=json.load(sys.stdin)["devices"]; devs=[x for x in d.get(rt,[]) if x.get("isAvailable") and "iPhone" in x["name"]]; print(devs[0]["udid"] if devs else "")')
           if [ -z "$UDID" ]; then
             TYPE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["devicetypes"] if "iPhone" in x["name"]]; t.sort(key=lambda x:x["name"]); print(t[-1]["identifier"])')
             UDID=$(xcrun simctl create "MusyxCI" "$TYPE" "$RUNTIME")
