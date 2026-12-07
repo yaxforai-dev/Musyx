@@ -15,11 +15,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Xcode y SDK disponibles
+      - name: Xcode y simulador de destino
         run: |
           sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer || true
           xcodebuild -version
-          xcrun simctl list runtimes | grep -i ios | tail -3
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")], reverse=True); print(r[0]["identifier"])')
+          echo "Runtime elegido: $RUNTIME"
+          UDID=$(xcrun simctl list devices available -j | python3 - "$RUNTIME" <<'PY'
+          import json,sys
+          rt=sys.argv[1]
+          d=json.load(sys.stdin)["devices"]
+          for dev in d.get(rt, []):
+              if dev.get("isAvailable") and "iPhone" in dev["name"]:
+                  print(dev["udid"]); break
+          PY
+          )
+          if [ -z "$UDID" ]; then
+            TYPE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["devicetypes"] if "iPhone" in x["name"]]; t.sort(key=lambda x:x["name"]); print(t[-1]["identifier"])')
+            UDID=$(xcrun simctl create "MusyxCI" "$TYPE" "$RUNTIME")
+          fi
+          echo "Simulador elegido: $UDID"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
 
       - name: Resolver paquetes Swift
         run: xcodebuild -project Musyx.xcodeproj -scheme Musyx -resolvePackageDependencies
@@ -28,22 +44,22 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project Musyx.xcodeproj -scheme Musyx -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-log.txt | tail -200
 
-      - name: Arrancar la app en un iPhone simulado y capturar
+      - name: Arrancar la app en el simulador y capturar
         if: success()
         run: |
           APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
           echo "App compilada en: $APP"
-          xcrun simctl boot "iPhone 17" 2>/dev/null || xcrun simctl boot "iPhone 16" 2>/dev/null || xcrun simctl boot "$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([v[0]["name"] for k,v in d.items() if "iOS" in k and v][0])')"
+          xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
           sleep 8
-          xcrun simctl install booted "$APP"
-          xcrun simctl launch booted com.yax.musix.iphone || true
+          xcrun simctl install "$SIM_UDID" "$APP"
+          xcrun simctl launch "$SIM_UDID" com.yax.musix.iphone || true
           sleep 12
           mkdir -p capturas
-          xcrun simctl io booted screenshot capturas/musyx-$(date +%Y%m%d-%H%M).png
+          xcrun simctl io "$SIM_UDID" screenshot capturas/musyx-$(date +%Y%m%d-%H%M).png
           ls -la capturas/
 
       - name: Guardar captura en el repo
