@@ -9,7 +9,7 @@
   C10600000000000000000003 = {isa = PBXBuildFile; fileRef = C10600000000000000000001; };
   C10600000000000000000004 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/clerk/clerk-ios"; requirement = {kind = exactVersion; version = 1.7.1; }; };
   C10600000000000000000005 = {isa = XCSwiftPackageProductDependency; package = C10600000000000000000004; productName = ClerkKit; };
-  C20600000000000000000001 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/k2-fsa/sherpa-onnx"; requirement = {kind = branch; branch = master; }; };
+  C20600000000000000000001 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/k2-fsa/sherpa-onnx"; requirement = {kind = exactVersion; version = 2.0.3; }; };
   C20600000000000000000002 = {isa = XCSwiftPackageProductDependency; package = C20600000000000000000001; productName = "sherpa-onnx"; };
   C10600000000000000000006 = {isa = PBXBuildFile; productRef = C10600000000000000000005; };
   C10600000000000000000007 = {isa = PBXBuildFile; productRef = C10600000000000000000005; };
