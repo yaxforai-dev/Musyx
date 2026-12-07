@@ -1,0 +1,64 @@
+name: Compilar Musyx
+
+on:
+  push:
+    paths-ignore:
+      - 'capturas/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode y SDK disponibles
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.0.app/Contents/Developer || true
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -i ios | tail -3
+
+      - name: Resolver paquetes Swift
+        run: xcodebuild -project Musyx.xcodeproj -scheme Musyx -resolvePackageDependencies
+
+      - name: Compilar para simulador de iPhone (sin firma)
+        run: |
+          set -o pipefail
+          xcodebuild -project Musyx.xcodeproj -scheme Musyx -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-log.txt | tail -200
+
+      - name: Arrancar la app en un iPhone simulado y capturar
+        if: success()
+        run: |
+          APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
+          echo "App compilada en: $APP"
+          xcrun simctl boot "iPhone 17" 2>/dev/null || xcrun simctl boot "iPhone 16" 2>/dev/null || xcrun simctl boot "$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print([v[0]["name"] for k,v in d.items() if "iOS" in k and v][0])')"
+          sleep 8
+          xcrun simctl install booted "$APP"
+          xcrun simctl launch booted com.yax.musix.iphone || true
+          sleep 12
+          mkdir -p capturas
+          xcrun simctl io booted screenshot capturas/musyx-$(date +%Y%m%d-%H%M).png
+          ls -la capturas/
+
+      - name: Guardar captura en el repo
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add capturas/
+          git commit -m "Captura de la app compilada en simulador [skip ci]" || echo "sin captura nueva"
+          git push
+
+      - name: Subir log completo como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build-log.txt
+          retention-days: 7

@@ -1,0 +1,45 @@
+LEEME — Musyx 4.0.0 b207 (ESCRITO, SIN COMPILAR NI PROBAR)
+
+Base: b206 (la última que me confirmaste). Solo se ha tocado lo que se cuenta aquí.
+No se ha quitado ni debilitado nada de lo que ya había.
+
+1) IA DE LETRAS: KROKO + BÚSQUEDA POR HAZ (REAL, MEDIDO)
+- Elegiste Kroko tras ver las tres demos web. Esta build lo mejora: la detección
+  ahora usa "búsqueda por haz" (modified_beam_search, 4 caminos) en vez de la
+  búsqueda simple (greedy).
+- Medido con tu canción real (Yan Block – 1ndividual) antes de tocar la app:
+  acierta 31,9 % de las palabras frente a 30,4 % con el método anterior. Mismo
+  modelo, mismo peso (~156 MB), mismo sitio en Ajustes > Letras. Si ya tienes el
+  modelo descargado de b206, NO hace falta volver a bajarlo.
+- Recordatorio de cómo funciona con letra sincronizada (lo que viste en la web):
+  si la letra trae tiempos por línea (LRC), cada línea se ancla a su segundo
+  exacto y la IA solo afina las palabras DENTRO de la línea. Las palabras que la
+  IA confirma llevan su segundo real; las demás se reparten dentro de su línea.
+
+2) ANIMACIONES Y FLUIDEZ (REAL, PERO PEQUEÑO A PROPÓSITO)
+- Los números del tiempo del reproductor ahora ruedan suaves al cambiar de
+  segundo (efecto de iOS 17), en vez de saltar de golpe.
+- Al cambiar de canción, el bloque título+artista se funde suave con el nuevo
+  (0,35 s). Con "Reducir movimiento" activado este fundido se apaga solo.
+- Los 120 Hz siguen activos (clave de b206). OJO: NO he subido los topes de
+  redibujado del karaoke y del Mix (30/s) a propósito: esos topes fueron una
+  corrección de CPU tuya de antes y quitarlos gastaría batería y podría dar
+  tirones en vez de quitarlos.
+- Honestidad: más animaciones GRANDES nuevas (transiciones de pestañas, listas,
+  etc.) prefiero hacerlas con una referencia tuya (vídeo o captura de lo que te
+  gusta), porque cada vez que lo he inventado a ciegas te ha tocado rechazar la
+  build. Pásame un vídeo de la animación que quieras y la copio igual.
+
+3) NO HECHO A PROPÓSITO
+- Lo de identificar qué cantante canta cada línea: apuntado como idea futura,
+  es pesado; no va en esta build (de acuerdo con lo hablado).
+
+VERSIÓN
+- Número de build 207 en el proyecto (los 6 sitios) y en Ajustes > Acerca de
+  ("Versión 4.0.0 beta 4 · b207"). Firma y equipo sin tocar.
+
+COMPILA Y CUÉNTAME
+- Como siempre: escrito, sin compilar ni probar. Si Xcode da un error, mándame
+  captura del mensaje y lo arreglo. Los cambios de código son 3 sitios concretos
+  (uno en Lyrics.swift, dos en ContentView.swift), así que si algo falla es
+  fácil de localizar.

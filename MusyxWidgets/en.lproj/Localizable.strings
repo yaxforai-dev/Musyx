@@ -1,0 +1,27 @@
+/* Musyx - English */
+"Abrir mi música" = "Open my music";
+"Toca para abrir tu música" = "Tap to open your music";
+"Abre Musyx con un toque." = "Open Musyx with a tap.";
+"El logo de Musyx. Toca para abrir la app." = "The Musyx logo. Tap to open the app.";
+"Reproducir" = "Play";
+"Aleatorio" = "Shuffle";
+"Botones para abrir Musyx y poner música, aleatorio o Streaming." = "Buttons to open Musyx and play music, shuffle or Streaming.";
+"Musyx (pantalla de bloqueo)" = "Musyx (lock screen)";
+"Abre Musyx y pone tu música desde la pantalla de bloqueo." = "Open Musyx and play your music from the lock screen.";
+
+/* 2.6.2 */
+"Anterior" = "Previous";
+"Siguiente" = "Next";
+"Play / Pausa" = "Play / Pause";
+"Control de música" = "Music controls";
+"Controlar Musyx" = "Control Musyx";
+"Acción" = "Action";
+"Anterior, Play/Pausa y Siguiente con controles de audio. Aleatorio y acceso a Streaming." = "Previous, Play/Pause and Next audio controls. Shuffle and a Streaming shortcut.";
+"Botón de play" = "Play button";
+"Un botón grande: pone o pausa tu música sin abrir la app." = "One big button: plays or pauses your music without opening the app.";
+
+/* 2.8.0 fix 4 */
+"Ahora suena" = "Now Playing";
+"La canción que está sonando, con su carátula y un botón grande de play." = "The song that is playing, with its artwork and a big play button.";
+"Tu música" = "Your music";
+"Radio" = "Radio";

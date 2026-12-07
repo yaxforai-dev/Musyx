@@ -1,0 +1,5 @@
+YouTubeKit 0.4.9, upstream commit e5b7d0396ce12bf3444f0d209e8436c83373b7af.
+Original MIT license preserved. Resources include meriyah (ISC), astring (MIT), yt-dlp/ejs (Unlicense); license files included.
+Musix changes: AnonymousSession.swift added; local YouTube.swift and InnerTube.swift URLSession.shared calls replaced with anonymous ephemeral session with no cookies and bounded request timeouts. Extraction explicitly .local with OAuth false. Remote code remains part of upstream package but is never selected by this app.
+
+Package.swift: removed test target because app ZIP includes runtime Sources only. No remote package dependencies.

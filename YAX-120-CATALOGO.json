@@ -1,0 +1,249 @@
+{
+  "additionalClips": [
+    {
+      "id": "yax96",
+      "type": "general",
+      "text": "Una más, que todavía queda sesión."
+    },
+    {
+      "id": "yax97",
+      "type": "general",
+      "text": "Te dejo con esta. Yo no molesto."
+    },
+    {
+      "id": "yax98",
+      "type": "general",
+      "text": "Cambio de tema, seguimos en la nuestra."
+    },
+    {
+      "id": "yax99",
+      "type": "general",
+      "text": "Música puesta. Lo demás puede esperar."
+    },
+    {
+      "id": "yax100",
+      "type": "general",
+      "text": "Aquí manda la música, ya lo sabes."
+    },
+    {
+      "id": "yax101",
+      "type": "general",
+      "text": "Venga, otra para acompañarte un rato."
+    },
+    {
+      "id": "yax102",
+      "type": "general",
+      "text": "No te corto más el rollo. Dale."
+    },
+    {
+      "id": "yax103",
+      "type": "general",
+      "text": "Seguimos sin prisa. Esta va ahora."
+    },
+    {
+      "id": "yax104",
+      "type": "general",
+      "text": "Yo pongo la entrada; la canción hace el resto."
+    },
+    {
+      "id": "yax105",
+      "type": "general",
+      "text": "Un respiro, y volvemos a la música."
+    },
+    {
+      "id": "yax106",
+      "type": "general",
+      "text": "Por aquí seguimos, tema a tema."
+    },
+    {
+      "id": "yax107",
+      "type": "general",
+      "text": "Si estabas a lo tuyo, sigue. Yo pongo banda sonora."
+    },
+    {
+      "id": "yax108",
+      "type": "general",
+      "text": "Hacemos hueco a la siguiente."
+    },
+    {
+      "id": "yax109",
+      "type": "general",
+      "text": "Hoy no hay discursos. Hay canciones."
+    },
+    {
+      "id": "yax110",
+      "type": "general",
+      "text": "Tú a tu ritmo. La música sigue."
+    },
+    {
+      "id": "yax111",
+      "type": "general",
+      "text": "Cerramos el paréntesis. Vuelve la canción."
+    },
+    {
+      "id": "yax112",
+      "type": "general",
+      "text": "Otra ronda de música. Sin dar explicaciones."
+    },
+    {
+      "id": "yax113",
+      "type": "general",
+      "text": "Venga, que no se nos enfríe la sesión."
+    },
+    {
+      "id": "yax114",
+      "type": "general",
+      "text": "Mi parte ya está. Ahora le toca al tema."
+    },
+    {
+      "id": "yax115",
+      "type": "general",
+      "text": "Nos quedamos por aquí un poquito más."
+    },
+    {
+      "id": "yax116",
+      "type": "general",
+      "text": "Menos charla mía, más música tuya."
+    },
+    {
+      "id": "yax117",
+      "type": "general",
+      "text": "La siguiente ya tiene su sitio. Vamos con ella."
+    },
+    {
+      "id": "yax118",
+      "type": "general",
+      "text": "Esto sigue. Ponte a gusto."
+    },
+    {
+      "id": "yax119",
+      "type": "general",
+      "text": "Te acompaño desde aquí. Vamos con otra."
+    }
+  ],
+  "checks": [
+    {
+      "id": "yax96",
+      "seconds": 2.6,
+      "sha256": "ada2aa524dedd67271f441c4df292d062908596dbdb03197344a62bb1bb0da06"
+    },
+    {
+      "id": "yax97",
+      "seconds": 2.4,
+      "sha256": "a84cdc413d8cdca94f791c9542953ab4a53556875a78a793b255b6d29c18d0ed"
+    },
+    {
+      "id": "yax98",
+      "seconds": 2.44,
+      "sha256": "9a94b18eae9114c0393cdb6b9d6593be2d5662a6f5659b39672eb8529cdf6c2e"
+    },
+    {
+      "id": "yax99",
+      "seconds": 3.2,
+      "sha256": "9e32770687e9095c2a5439163629d30900adada073249475c9c292e0c99e6389"
+    },
+    {
+      "id": "yax100",
+      "seconds": 2.76,
+      "sha256": "05d9b7802cf4785e0a4b8ec71987bcc5535272546ecc21db8feac918d31a40fa"
+    },
+    {
+      "id": "yax101",
+      "seconds": 2.24,
+      "sha256": "25506b1f207c7114c02397d5a381694dad969c6c1878c90c5cefc0c19d9ab05a"
+    },
+    {
+      "id": "yax102",
+      "seconds": 2.28,
+      "sha256": "a2e27b402584c9f61da5874b7a3d689cafcf47eb2bd865780b65405f888ace67"
+    },
+    {
+      "id": "yax103",
+      "seconds": 3.08,
+      "sha256": "e5820845b4a8e87a8fad10dc71dd97ef785bc89901264698a9d747799bb6767f"
+    },
+    {
+      "id": "yax104",
+      "seconds": 3.24,
+      "sha256": "29f2d6ff2e63415f13be6f8c1874599fe18397c1385c9e153deea3fee38a3eb4"
+    },
+    {
+      "id": "yax105",
+      "seconds": 2.96,
+      "sha256": "6f292f82c3e4ca21577dc49408c3a1aabd615b7f73a536de08c1fdbd8411087b"
+    },
+    {
+      "id": "yax106",
+      "seconds": 2.96,
+      "sha256": "9558632aa3698d5bfda09e35a46ef10d738d1641b0aaabc36e9bbe883eabe350"
+    },
+    {
+      "id": "yax107",
+      "seconds": 3.48,
+      "sha256": "d0dd1ec3df7e2aee36d45b932c476e3ab70fdb2168151d8198b9405cfa545819"
+    },
+    {
+      "id": "yax108",
+      "seconds": 1.68,
+      "sha256": "b0e37f3f95ab7b0838b21da67eb5c09868a7c2704a08c91bcc568efd8f19d85e"
+    },
+    {
+      "id": "yax109",
+      "seconds": 3.8,
+      "sha256": "888081aaabc1751765a5d24e8dff33f5e990f2481581b29b8d7b09c1fee8adb7"
+    },
+    {
+      "id": "yax110",
+      "seconds": 2.64,
+      "sha256": "416adf1bb7797ef1409f0b5fad7a425a13acfbfe5e0520282c43e5073bcdf721"
+    },
+    {
+      "id": "yax111",
+      "seconds": 3.72,
+      "sha256": "d8da54fe3d980df8eb75d805ed2038b04a1378dcca2bf761d0e53d43a7dffcbf"
+    },
+    {
+      "id": "yax112",
+      "seconds": 3.52,
+      "sha256": "8cbb3af6332dd54f783373d23b8af90a7f2e2a6a3b2eb54aca12f72bb77affb5"
+    },
+    {
+      "id": "yax113",
+      "seconds": 2.68,
+      "sha256": "6798b59d1a7083497c8a6adac25f3aae8820c6aee4f05ae8c3a9cd5b499da177"
+    },
+    {
+      "id": "yax114",
+      "seconds": 2.84,
+      "sha256": "086fd75dc569d8e2fde4bcbd849fba8c2e7bb9f74056299b7d1850d383425e46"
+    },
+    {
+      "id": "yax115",
+      "seconds": 2.16,
+      "sha256": "46b26401024ddd93f598007ab9c3e47b5a1770760639bc197dc4539a5a6807e9"
+    },
+    {
+      "id": "yax116",
+      "seconds": 2.84,
+      "sha256": "853e1966484385cdc89755ba06e80ceb0bfcb3dbada76354212a96c929039a02"
+    },
+    {
+      "id": "yax117",
+      "seconds": 3.32,
+      "sha256": "76ecba4a0ae61c05969b85bec9617119b6fb1d8e2fc5b029fb9d3ebd5f4ea2fb"
+    },
+    {
+      "id": "yax118",
+      "seconds": 3.04,
+      "sha256": "6b28ea6fe6c0b0791b2e2f3a289b9cb4c76a3a9adec81e16b3cad9b7549398c3"
+    },
+    {
+      "id": "yax119",
+      "seconds": 2.48,
+      "sha256": "301042e118578bca377d901ca75d2deecb9f6dc1dd24def49774c74960bfc112"
+    }
+  ],
+  "totalClips": 120,
+  "language": "es-ES",
+  "note": "Includes session greeting yax00. No new local AI."
+}
