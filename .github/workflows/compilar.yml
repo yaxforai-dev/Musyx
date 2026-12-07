@@ -17,20 +17,31 @@ jobs:
 
       - name: Xcode y simulador de destino
         run: |
-          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
-          echo "Xcode elegido: $XCODE"
-          sudo xcode-select -s "$XCODE/Contents/Developer"
+          UDID=""
+          for X in $(ls -d /Applications/Xcode_*.app | sort -V -r); do
+            echo "Probando $X"
+            sudo xcode-select -s "$X/Contents/Developer"
+            DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
+            UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
+            if [ -n "$UDID" ]; then echo "Xcode elegido: $X"; break; fi
+            UDID=""
+          done
           xcodebuild -version
-          DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
-          echo "$DESTS" | grep "iOS Simulator" | head -12 || true
-          UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
           if [ -z "$UDID" ]; then
-            echo "Ningun simulador elegible segun showdestinations; creando uno en el runtime mas nuevo"
-            RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")], reverse=True); print(r[0]["identifier"])')
-            TYPE=$(xcrun simctl list devicetypes -j | python3 -c 'import json,sys; t=[x for x in json.load(sys.stdin)["devicetypes"] if "iPhone" in x["name"]]; t.sort(key=lambda x:x["name"]); print(t[-1]["identifier"])')
-            UDID=$(xcrun simctl create "MusyxCI" "$TYPE" "$RUNTIME")
+            echo "showdestinations no dio ningun iPhone; buscando dispositivo existente o creandolo"
+            UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ph=[(k,x["udid"]) for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x["name"]]; print(ph[0][1] if ph else "")')
+            if [ -z "$UDID" ]; then
+              RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")]); print(r[0]["identifier"])')
+              echo "Runtime elegido (mas antiguo disponible): $RUNTIME"
+              for TYPE in com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimDeviceType.iPhone-16e; do
+                UDID=$(xcrun simctl create "MusyxCI-$TYPE" "$TYPE" "$RUNTIME" 2>/dev/null) && break
+                UDID=""
+              done
+            fi
           fi
+          if [ -z "$UDID" ]; then echo "NO HAY SIMULADOR UTILIZABLE"; exit 1; fi
           echo "Simulador elegido: $UDID"
+          xcrun simctl list devices available | grep -i iphone | head -5 || true
           echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
 
       - name: Resolver paquetes Swift
