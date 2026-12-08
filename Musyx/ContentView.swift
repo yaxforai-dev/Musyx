@@ -4775,7 +4775,8 @@ struct PlayerView: View {
                             .overlay { if !showLyrics && !showQueue { OnlineVideoOverlay(online: library.online, side: coverSide(geo), library: library) } }
                             .overlay { if !showLyrics && !showQueue && !library.onlineStatus.isEmpty { ProgressView().controlSize(.large).tint(.white) } }
                             // b156 (BUILD 4, punto 1): elegir vídeo o imagen en pistas de YouTube (canciones y videoclips).
-                            .overlay(alignment: .topTrailing) { if !showLyrics && !showQueue { OnlineVisualMenu(online: library.online).padding(8) } }
+                            // b210: el iconito redondo se cambia por un deslizador imagen | vídeo, arriba y centrado.
+                            .overlay(alignment: .top) { if !showLyrics && !showQueue { OnlineVisualSlider(online: library.online).padding(8) } }
                             .scaleEffect(showLyrics || showQueue || library.isPlaying || reduceMotion ? 1 : 0.9)
                             .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.58), value: library.isPlaying)
                             .shadow(color: .white.opacity(0.04), radius: 20, y: 8)
@@ -5606,6 +5607,26 @@ struct HideCoverForVideo: ViewModifier {
         content.opacity(active && online.isVideoPlayback ? 0 : 1).animation(.easeInOut(duration: 0.2), value: online.isVideoPlayback)
     }
 }
+/// b210 (BUILD 11): deslizador pequeño imagen | vídeo (sustituye al iconito redondo con menú). El fondo claro se desliza de un lado al otro.
+struct VisualModeSlider: View {
+    let isVideo: Bool
+    let select: (Bool) -> Void
+    private func segment(_ symbol: String, video: Bool) -> some View {
+        Button { Haptics.select(); select(video) } label: {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isVideo == video ? Color.black : Color.white)
+                .frame(width: 34, height: 26).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(video ? L("Vídeo") : L("Imagen"))
+    }
+    var body: some View {
+        ZStack {
+            Capsule().fill(Color.white.opacity(0.92)).frame(width: 34, height: 26).offset(x: isVideo ? 17 : -17)
+            HStack(spacing: 0) { segment("photo.fill", video: false); segment("play.rectangle.fill", video: true) }
+        }
+        .padding(3).background(Color.black.opacity(0.5), in: Capsule())
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isVideo)
+    }
+}
 struct MiniVideoThumb: View {
     @ObservedObject var library: MusicLibrary
     @ObservedObject var online: OnlinePlayback
@@ -5640,7 +5661,7 @@ struct LocalVideoCover: View {
             if let url = videoURL {
                 ZStack {
                     if mode == "video" { LocalVideoPlayer(url: url, clock: library.clock, playing: library.isPlaying, width: side, height: side).transition(.opacity) }
-                    VStack { HStack { Spacer(); menu }; Spacer(); if mode == "video" { HStack { Spacer(); expandButton } } }.padding(8)
+                    VStack { HStack { Spacer(); VisualModeSlider(isVideo: mode == "video") { mode = $0 ? "video" : "image" }; Spacer() }; Spacer(); if mode == "video" { HStack { Spacer(); expandButton } } }.padding(8)
                 }
                 .fullScreenCover(isPresented: $showFull) { LocalVideoFullScreen(url: url, library: library, isPresented: $showFull) }
                 .frame(width: side, height: side)
@@ -6156,7 +6177,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b209").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b210").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

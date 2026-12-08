@@ -4297,6 +4297,17 @@ struct DownloadButton: View {
 }
 
 /// b209 (BUILD 11): descargar el VÍDEO de una pista de YouTube (junto al botón de descarga de audio de siempre).
+/// b210 (BUILD 11): deslizador imagen | vídeo para el videoclip de YouTube (antes un iconito con menú Automático / Vídeo / Imagen).
+/// «Automático» sigue siendo el estado de partida (se elige solo según la pista); al tocar el deslizador se fija Vídeo o Imagen.
+struct OnlineVisualSlider: View {
+    @ObservedObject var online: OnlinePlayback
+    var body: some View {
+        if online.isActive, online.track?.source == .youtube {
+            let video: Bool = online.visualMode == 1 ? true : (online.visualMode == 2 ? false : online.isVideoPlayback)
+            VisualModeSlider(isVideo: video) { wantsVideo in online.setVisualMode(wantsVideo ? 1 : 2) }
+        }
+    }
+}
 struct VideoDownloadButton: View {
     @ObservedObject var library: MusicLibrary
     let track: OnlineTrack
