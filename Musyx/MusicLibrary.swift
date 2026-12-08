@@ -1659,46 +1659,107 @@ final class MusicLibrary: ObservableObject {
         return false
         #endif
     }
+    /// b213: el vídeo se BAJA como archivo (trozos de 1 MB, igual que el audio) y se une en local; antes se exportaba desde la red y no bajaba nada.
+    private func setVideoProgress(_ key: String, _ value: Double) { if videoDownloadProgress[key] != nil { videoDownloadProgress[key] = value } }
+    private static func exportPassthrough(_ asset: AVAsset, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void) async throws {
+        try? FileManager.default.removeItem(at: destination)
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            throw NSError(domain: "Musix", code: 43, userInfo: [NSLocalizedDescriptionKey: L("Este vídeo no se puede guardar.")])
+        }
+        exporter.outputURL = destination
+        exporter.outputFileType = .mp4
+        let watcher = Task {
+            while !Task.isCancelled {
+                onProgress(Double(exporter.progress))
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                exporter.exportAsynchronously { continuation.resume() }
+            }
+        } onCancel: { exporter.cancelExport() }
+        watcher.cancel()
+        try Task.checkCancellation()
+        guard exporter.status == .completed else {
+            throw exporter.error ?? NSError(domain: "Musix", code: 44, userInfo: [NSLocalizedDescriptionKey: L("La descarga del vídeo no se completó.")])
+        }
+    }
+    private static func muxLocal(video: URL, audio: URL, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void) async throws {
+        let videoAsset = AVURLAsset(url: video)
+        let audioAsset = AVURLAsset(url: audio)
+        let videoTracks = try await videoAsset.loadTracks(withMediaType: .video)
+        let audioTracks = try await audioAsset.loadTracks(withMediaType: .audio)
+        guard let sourceVideo = videoTracks.first, let sourceAudio = audioTracks.first else {
+            throw NSError(domain: "Musix", code: 46, userInfo: [NSLocalizedDescriptionKey: L("El vídeo bajado no tiene imagen o sonido.")])
+        }
+        let videoLength = try await videoAsset.load(.duration)
+        let audioLength = try await audioAsset.load(.duration)
+        let length = CMTimeMinimum(videoLength, audioLength)
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw NSError(domain: "Musix", code: 47, userInfo: [NSLocalizedDescriptionKey: L("No se pudo unir imagen y sonido.")])
+        }
+        try videoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: sourceVideo, at: .zero)
+        try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: sourceAudio, at: .zero)
+        try await exportPassthrough(composition, to: destination, onProgress: onProgress)
+    }
+    /// b213: deja el vídeo (con audio) en `temp`. Vía 1: descarga por trozos + unión local. Vía 2 (si la 1 falla): la exportación directa de antes.
+    private func produceVideoFile(_ track: OnlineTrack, key: String, temp: URL) async throws {
+        guard let plan = await VideoStreamResolver.plan(videoID: track.id) else {
+            throw NSError(domain: "Musix", code: 41, userInfo: [NSLocalizedDescriptionKey: L("No se encontró un vídeo descargable para esta pista.")])
+        }
+        let partVideo = FileManager.default.temporaryDirectory.appendingPathComponent("musyx-v-" + UUID().uuidString + ".mp4")
+        let partAudio = FileManager.default.temporaryDirectory.appendingPathComponent("musyx-a-" + UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: partVideo); try? FileManager.default.removeItem(at: partAudio) }
+        let report: @Sendable (Double) -> Void = { [weak self] value in Task { @MainActor in self?.setVideoProgress(key, value) } }
+        var fastError = ""
+        do {
+            let downloader = OnlineDownloader()
+            switch plan {
+            case .direct(let direct):
+                if direct.absoluteString.lowercased().contains("m3u8") { throw NSError(domain: "Musix", code: 45, userInfo: [NSLocalizedDescriptionKey: "emisión HLS: sin descarga por trozos"]) }
+                try await downloader.fetchFile(from: direct, to: temp, progress: report)
+            case .merged(let videoPart, let audioPart):
+                try await downloader.fetchFile(from: videoPart, to: partVideo) { value in report(value * 0.7) }
+                try await downloader.fetchFile(from: audioPart, to: partAudio) { value in report(0.7 + value * 0.15) }
+                try await Self.muxLocal(video: partVideo, audio: partAudio, to: temp) { value in report(0.85 + value * 0.15) }
+            }
+            return
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            fastError = error.localizedDescription
+        }
+        let asset: AVAsset
+        switch plan {
+        case .direct(let direct): asset = AVURLAsset(url: direct)
+        case .merged(let videoPart, let audioPart):
+            guard let merged = await VideoStreamResolver.mergedAsset(video: videoPart, audio: audioPart) else {
+                throw NSError(domain: "Musix", code: 42, userInfo: [NSLocalizedDescriptionKey: L("No se pudo preparar el vídeo para descargarlo.") + " [" + fastError + "]"])
+            }
+            asset = merged
+        }
+        do {
+            try await Self.exportPassthrough(asset, to: temp, onProgress: report)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw NSError(domain: "Musix", code: 48, userInfo: [NSLocalizedDescriptionKey: fastError + " | " + error.localizedDescription])
+        }
+    }
     private func runVideoDownload(_ track: OnlineTrack, key: String) async {
         let safe = track.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(safe + ".mp4")
         try? FileManager.default.removeItem(at: temp)
         var failure: String?
         do {
-            guard let plan = await VideoStreamResolver.plan(videoID: track.id) else {
-                throw NSError(domain: "Musix", code: 41, userInfo: [NSLocalizedDescriptionKey: L("No se encontró un vídeo descargable para esta pista.")])
-            }
-            let asset: AVAsset
-            switch plan {
-            case .direct(let direct): asset = AVURLAsset(url: direct)
-            case .merged(let videoPart, let audioPart):
-                guard let merged = await VideoStreamResolver.mergedAsset(video: videoPart, audio: audioPart) else {
-                    throw NSError(domain: "Musix", code: 42, userInfo: [NSLocalizedDescriptionKey: L("No se pudo preparar el vídeo para descargarlo.")])
-                }
-                asset = merged
-            }
+            try await produceVideoFile(track, key: key, temp: temp)
             try Task.checkCancellation()
-            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
-                throw NSError(domain: "Musix", code: 43, userInfo: [NSLocalizedDescriptionKey: L("Este vídeo no se puede guardar.")])
-            }
-            exporter.outputURL = temp
-            exporter.outputFileType = .mp4
-            let watcher = Task { [weak self] in
-                while !Task.isCancelled {
-                    let value = Double(exporter.progress)
-                    await MainActor.run { self?.videoDownloadProgress[key] = value }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                }
-            }
-            await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    exporter.exportAsynchronously { continuation.resume() }
-                }
-            } onCancel: { exporter.cancelExport() }
-            watcher.cancel()
-            try Task.checkCancellation()
-            guard exporter.status == .completed else {
-                throw exporter.error ?? NSError(domain: "Musix", code: 44, userInfo: [NSLocalizedDescriptionKey: L("La descarga del vídeo no se completó.")])
+            let size = ((try? FileManager.default.attributesOfItem(atPath: temp.path))?[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 0 else {
+                throw NSError(domain: "Musix", code: 49, userInfo: [NSLocalizedDescriptionKey: L("El archivo de vídeo salió vacío.")])
             }
             let videoDest = UserDefaults.standard.string(forKey: "videoDest") ?? "app"
             var destNote: String?
@@ -2198,6 +2259,17 @@ final class MusicLibrary: ObservableObject {
             if FileManager.default.fileExists(atPath: url.path) { return url }
         }
         return nil
+    }
+    /// b213: para vídeos importados antes de b209 (sin copia del vídeo): el usuario elige otra vez el archivo y se guarda junto al audio.
+    func attachVideo(_ url: URL, to song: Song) async -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard Self.videoExtensions.contains(ext) else { return false }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        removeVideoCopies(song.id)
+        let target = directory.appendingPathComponent(song.id.uuidString + ".video." + ext)
+        let copied: Bool = await Task.detached(priority: .utility) { (try? FileManager.default.copyItem(at: url, to: target)) != nil }.value
+        return copied
     }
     func removeVideoCopies(_ id: UUID) {
         for ext in Self.videoExtensions { try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString + ".video." + ext)) }

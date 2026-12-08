@@ -4768,6 +4768,8 @@ struct PlayerView: View {
                         BlendCover(library: library, full: true,
                                   size: (showLyrics || showQueue) ? 56 : coverSide(geo), accent: accent, visible: visible)
                             .matchedGeometryEffect(id: "playerCover", in: coverNS)
+                            // b213: la carátula se oculta ANTES de poner los overlays (en b209-b212 se ocultaba también el vídeo, que es un overlay).
+                            .modifier(HideCoverForVideo(online: library.online, active: !showLyrics && !showQueue))
                             // 4.0.0 beta 4 rehecho (punto 4): si lo que suena es un videoclip de
                             // streaming, el VÍDEO se ve en el hueco de la carátula (mismo AVPlayer).
                             // b209 (BUILD 11): vídeo propio importado desde Archivos: elegir ver el vídeo o la carátula parada.
@@ -4780,8 +4782,6 @@ struct PlayerView: View {
                             .scaleEffect(showLyrics || showQueue || library.isPlaying || reduceMotion ? 1 : 0.9)
                             .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.58), value: library.isPlaying)
                             .shadow(color: .white.opacity(0.04), radius: 20, y: 8)
-                            // b209 (BUILD 11, fallo suyo): con el vídeo puesto, la carátula NO se ve debajo ni arriba/abajo del vídeo.
-                            .modifier(HideCoverForVideo(online: library.online, active: !showLyrics && !showQueue))
                             .padding(.top, 4)
                             .contentShape(Rectangle()).onTapGesture { withAnimation(reduceMotion ? nil : Self.coverCornerAnim) { if showQueue { showQueue = false } else { showLyrics.toggle() } } }
                             .accessibilityAddTraits(.isButton).accessibilityLabel(showQueue ? "Ocultar cola" : (showLyrics ? "Ocultar letras" : "Mostrar letras"))
@@ -5224,6 +5224,7 @@ struct PlayerView: View {
         Section(L("Modo")) {
             Button(library.shuffle ? L("Aleatorio ✓") : L("Aleatorio"), systemImage: "shuffle") { Haptics.select(); library.shuffle.toggle() }
             Button(library.mixEnabled ? L("Mix ✓") : L("Mix"), systemImage: "arrow.triangle.merge") { Haptics.select(); library.mixEnabled.toggle() }
+            Button(library.crossfadeEnabled ? L("Fundido ✓") : L("Fundido"), systemImage: "arrow.triangle.swap") { Haptics.select(); library.crossfadeEnabled.toggle() }
             Button(repeatLabel, systemImage: library.repeatMode == .one ? "repeat.1" : "repeat") { Haptics.select(); library.cycleRepeat() }
         }
         if let song = shownSong, library.song(withID: song.id) != nil {
@@ -5289,6 +5290,17 @@ struct PlayerView: View {
                 .background(on ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 14))
         }.accessibilityLabel(label)
     }
+    /// b213: cuarta pastilla como en el video: clara, con dos círculos que se solapan. Vuelve a poner en cola todo lo escuchado desde ese punto.
+    private var replayPill: some View {
+        Button { Haptics.select(); withAnimation(motion) { library.replayHistoryAfterCurrent() } } label: {
+            ZStack {
+                Circle().stroke(Color.black.opacity(0.45), lineWidth: 2).frame(width: 15, height: 15).offset(x: -5)
+                Circle().fill(Color.black.opacity(0.75)).frame(width: 15, height: 15).offset(x: 5)
+            }
+            .frame(maxWidth: .infinity).frame(height: 46)
+            .background(Color(white: 0.82), in: RoundedRectangle(cornerRadius: 14))
+        }.accessibilityLabel("Volver a reproducir lo escuchado")
+    }
     /// b209 (BUILD 11): pastillas como el video de referencia (aleatorio, repetir, ∞ reproducción automática y «volver a reproducir lo escuchado»),
     /// y se conservan Fundido y Mix de antes.
     private var queueModePills: some View {
@@ -5296,9 +5308,7 @@ struct PlayerView: View {
             queuePill("shuffle", on: library.shuffle, label: "Aleatorio") { library.shuffle.toggle() }
             queuePill(library.repeatMode == .one ? "repeat.1" : "repeat", on: library.repeatMode != .off, label: "Repetir") { library.cycleRepeat() }
             queuePill("infinity", on: autoplaySimilar, label: "Reproducción automática") { autoplaySimilar.toggle() }
-            queuePill("arrow.counterclockwise", on: false, label: "Volver a reproducir lo escuchado") { withAnimation(motion) { library.replayHistoryAfterCurrent() } }
-            queuePill("arrow.triangle.swap", on: library.crossfadeEnabled, label: "Fundido") { library.crossfadeEnabled.toggle() }
-            queuePill("arrow.triangle.merge", on: library.mixEnabled, label: "Mix") { library.mixEnabled.toggle() }
+            replayPill
         }.padding(.horizontal, 0).buttonStyle(.plain)
     }
     /// b201 (BUILD 9, feedback suyo): «Exportar» salió del menú «...» (shareCurrent ya no se usa);
@@ -5654,6 +5664,8 @@ struct LocalVideoCover: View {
     let side: CGFloat
     @AppStorage("localVideoMode") private var mode = "video"
     @State private var videoURL: URL?
+    @State private var loadedID: UUID?
+    @State private var picking = false
     @State private var showFull = false
     var body: some View {
         #if os(iOS)
@@ -5666,10 +5678,30 @@ struct LocalVideoCover: View {
                 .fullScreenCover(isPresented: $showFull) { LocalVideoFullScreen(url: url, library: library, isPresented: $showFull) }
                 .frame(width: side, height: side)
                 .animation(.easeInOut(duration: 0.3), value: mode)
+            } else if loadedID == library.currentSong?.id, library.currentSong?.isVideo == true, library.currentSong?.onlineTrack == nil {
+                // b213: este vídeo se importó antes de b209 (solo se guardó el audio): se puede volver a elegir el archivo para ver el vídeo.
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button { picking = true } label: {
+                            Label(L("Elige el vídeo otra vez"), systemImage: "film")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 7).background(.black.opacity(0.6), in: Capsule())
+                        }.buttonStyle(.plain)
+                        Spacer()
+                    }
+                    Spacer()
+                }.padding(8).frame(width: side, height: side)
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
+            if case .success(let picked) = result, let song = library.currentSong {
+                Task { if await library.attachVideo(picked, to: song) { videoURL = library.videoFileURL(for: song) } }
             }
         }
         .task(id: library.currentSong?.id) {
             videoURL = library.currentSong.flatMap { library.videoFileURL(for: $0) }
+            loadedID = library.currentSong?.id
         }
         #else
         EmptyView()
@@ -6192,7 +6224,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b212").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b213").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

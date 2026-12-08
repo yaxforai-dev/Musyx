@@ -4438,6 +4438,49 @@ final class OnlineDownloader: @unchecked Sendable {
     deinit { session.invalidateAndCancel() }
     private static let agent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
     private func fail(_ text: String) -> Error { OnlineFailure.message(text) }
+    /// b213: baja un archivo entero (vídeo o audio de YouTube) por trozos de 1 MB. Si YouTube rechaza el primer trozo con un cliente, prueba con otro.
+    func fetchFile(from url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let agents: [String] = [Self.agent, "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"]
+        var lastProblem = ""
+        for agent in agents {
+            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: destination)
+            var offset: Int64 = 0
+            var total: Int64 = 0
+            var rejectedAtStart = false
+            do {
+                repeat {
+                    try Task.checkCancellation()
+                    var request = URLRequest(url: url)
+                    request.setValue("bytes=\(offset)-\(offset + 1_048_575)", forHTTPHeaderField: "Range")
+                    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                    request.setValue(agent, forHTTPHeaderField: "User-Agent")
+                    let (bytes, response) = try await session.data(for: request)
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    let range = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? ""
+                    let fields = range.replacingOccurrences(of: "bytes ", with: "").split(separator: "/")
+                    guard code == 206, fields.count == 2, let size = Int64(fields[1]), size > 0, !bytes.isEmpty else {
+                        lastProblem = "HTTP " + String(code) + " en el byte " + String(offset)
+                        rejectedAtStart = offset == 0
+                        throw fail("DESCARGA/YT-VIDEO: " + lastProblem)
+                    }
+                    total = size
+                    try handle.write(contentsOf: bytes)
+                    offset += Int64(bytes.count)
+                    progress(min(1, Double(offset) / Double(total)))
+                } while offset < total
+                try? handle.close()
+                return
+            } catch is CancellationError {
+                try? handle.close()
+                throw CancellationError()
+            } catch {
+                try? handle.close()
+                if !rejectedAtStart { throw error }
+            }
+        }
+        throw fail("DESCARGA/YT-VIDEO: YouTube rechazó la descarga (" + lastProblem + ")")
+    }
     /// Returns the file extension ("m4a" or "mp3") of the file written to `destination`.
     func download(_ track: OnlineTrack, from url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         FileManager.default.createFile(atPath: destination.path, contents: nil)
