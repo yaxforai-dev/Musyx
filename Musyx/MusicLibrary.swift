@@ -2738,6 +2738,12 @@ final class MusicLibrary: ObservableObject {
                     replacement.album = song.album; replacement.seconds = song.seconds
                     replacement.artworkFilename = song.artworkFilename ?? currentOld.artworkFilename
                     replacement.onlineTrack = nil; replacement.downloadedKey = nil
+                    // b215: al reemplazar una canción ya existente por un vídeo, la copia del vídeo se guardaba con el id NUEVO y la canción (id viejo) no la encontraba: no había opción de verlo.
+                    if isVideo {
+                        replacement.isVideo = true
+                        removeVideoCopies(old.id)
+                        try? FileManager.default.moveItem(at: directory.appendingPathComponent(id.uuidString + ".video." + ext), to: directory.appendingPathComponent(old.id.uuidString + ".video." + ext))
+                    }
                     var updated = songs
                     if let index = updated.firstIndex(where: { $0.id == old.id }) { updated[index] = replacement }
                     try save(updated); songs = updated
@@ -3038,18 +3044,27 @@ final class MusicLibrary: ObservableObject {
         return songs.first { $0.onlineTrack?.id == ref.id && $0.onlineTrack?.source == ref.source }
     }
     /// Estado de la estrella leído de la canción viva (nunca de la copia que lleva la vista).
+    /// b215: la canción guardada que corresponde a `song`: la misma por id, la misma referencia online, o la que ya existe como duplicada (mismo título, artista y duración).
+    /// Antes solo se miraba id y referencia online: con un duplicado de otra forma (p. ej. el archivo descargado) la estrella no hacía NADA en silencio.
+    private func resolveSaved(_ song: Song) -> Song? {
+        if let live = savedMatch(song) { return live }
+        guard let ref = song.onlineTrack else { return nil }
+        return duplicate(of: Self.transientSong(ref), in: songs)
+    }
     func isFav(_ song: Song) -> Bool {
-        if let live = savedMatch(song) { return live.favorite == true }
+        if let live = resolveSaved(song) { return live.favorite == true }
         return false
     }
-    /// Estrella del reproductor: si la canción online aún no está en la biblioteca, se guarda primero y luego se marca.
+    /// Estrella del reproductor: si la canción online aún no está en la biblioteca, se guarda primero y luego se marca (UNA sola pulsación).
     func toggleFavoriteAny(_ song: Song) {
-        if let live = savedMatch(song) { toggleFavorite(live); return }
+        if let live = resolveSaved(song) { toggleFavorite(live); return }
         guard let ref = song.onlineTrack else { return }
         saveOnline(ref, checkDuplicates: false)
-        if let live = savedMatch(song) { toggleFavorite(live) }
+        if let live = resolveSaved(song) { toggleFavorite(live) }
     }
     func toggleFavorite(_ song: Song) {
+        // b215: si la copia que llega no está en la biblioteca, se busca la guardada (o se guarda la online) y se marca ESA.
+        if !songs.contains(where: { $0.id == song.id }), song.onlineTrack != nil { toggleFavoriteAny(song); return }
         // 0.6.3 (petición suya, punto 1): la estrella se grava PRIMERO en su almacén y SIEMPRE, aunque
         // la canción no esté en `songs` en este instante (una sugerencia de Yax sin añadir, una online
         // aún sin reflejar). Antes el guard se comía el toque en silencio y la estrella no quedaba.

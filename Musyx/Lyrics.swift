@@ -1236,9 +1236,11 @@ struct LyricsBody: View {
                                         .blur(radius: lyricBlur(line.id))
                                         .scaleEffect(line.id == active ? 1.05 : 0.94, anchor: .leading)
                                         .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: active)
+                                        // b215: entrada de la letra más rápida y distinta: antes cada línea subía 22 pt en 0,75 s con retraso escalonado;
+                                        // ahora aparece con un escalado suave desde el borde izquierdo (muelle de 0,25 s, retraso mínimo).
                                         .opacity(entered ? 1 : 0)
-                                        .offset(y: entered ? 0 : 22)
-                                        .animation(reduceMotion ? nil : .smooth(duration: 0.75).delay(Double(min(abs(line.id - (active ?? 0)), 8)) * 0.06), value: entered)
+                                        .scaleEffect(entered ? 1 : 0.9, anchor: .leading)
+                                        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.85).delay(Double(min(abs(line.id - (active ?? 0)), 6)) * 0.02), value: entered)
                                         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).id(line.id)
                                         .contentShape(Rectangle())
                                         .onTapGesture { follow = true; onSeek?(line.time) }
@@ -1304,8 +1306,9 @@ private struct KaraokeWord: View {
                 }
             }
             // Efecto tipo Apple, aplicado a la palabra ENTERA (texto base y blanco juntos, sin duplicar): sube un poco mientras se canta.
-            .offset(y: fraction >= 1 ? -1 : (fraction > 0 ? -3 : 0))
-            .animation(.smooth(duration: 0.3), value: fraction >= 1 ? 2 : (fraction > 0 ? 1 : 0))
+            // b215: la subida es continua con lo que se canta (antes saltaba en tres escalones) y se suaviza con un muelle corto.
+            .offset(y: -2.5 * min(1, max(0, fraction) * 4))
+            .animation(.smooth(duration: 0.35), value: (min(1, max(0, fraction) * 4) * 20).rounded())
     }
 }
 

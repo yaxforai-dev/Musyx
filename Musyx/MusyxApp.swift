@@ -576,6 +576,24 @@ enum DemoMode {
             await library.importFiles(urls)
             if let old = library.songs.first(where: { $0.title == "Vídeo viejo" }) { library.demoDropVideoCopy(old) }
         }
+        if screen == "ytdl" {
+            // Prueba real de la descarga de vídeo de YouTube desde la red del Mac de CI (solo DEBUG + simulador): escribe el resultado en Documents/ytdl.txt.
+            let track = OnlineTrack(id: "jNQXAC9IVRw", source: .youtube, title: "Me at the zoo", artist: "jawed", seconds: 19, artworkURL: nil, streamURL: nil)
+            let log = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("ytdl.txt")
+            try? "empieza\n".write(to: log, atomically: true, encoding: .utf8)
+            library.networkNotice = nil
+            library.downloadVideo(track)
+            var waited = 0
+            while waited < 150 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000); waited += 1
+                if library.isVideoDownloaded(track) || library.networkNotice != nil { break }
+            }
+            let ok = library.isVideoDownloaded(track)
+            let hasVideo = library.songs.contains { $0.title == "Me at the zoo" && $0.isVideo == true }
+            let line = (ok ? "OK" : "FALLO") + " tras \(waited) s; en biblioteca como vídeo: \(hasVideo); aviso: " + (library.networkNotice ?? "ninguno") + "\n"
+            try? line.write(to: log, atomically: true, encoding: .utf8)
+            return
+        }
         if screen == "seed" { return }
         var plain: [Song] = library.songs.filter { $0.isVideo != true && $0.title.hasPrefix("Demo ") }.sorted { $0.title < $1.title }
         if plain.isEmpty { plain = library.songs.filter { $0.isVideo != true } }

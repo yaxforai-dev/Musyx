@@ -3221,7 +3221,7 @@ private struct SongRowView: View, Equatable {
     /// El menu de la fila (puntos) y del gesto de pulsacion larga: UN solo contenido, como antes.
     @ViewBuilder static func menuContent(library: MusicLibrary, song: Song, reduceMotion: Bool, playlistID: UUID?, delete: @escaping (Song) -> Void, openSheet: @escaping (SongRowSheet, Song) -> Void) -> some View {
         ControlGroup {
-            Button(library.isFav(song) ? L("Quitar favorito") : L("Favorito"), systemImage: library.isFav(song) ? "star.fill" : "star") { withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavorite(song) } }
+            Button(library.isFav(song) ? L("Quitar favorito") : L("Favorito"), systemImage: library.isFav(song) ? "star.fill" : "star") { withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavorite(song) } }
             if let url = library.shareFileURL(for: song) {
                 Button("Exportar", systemImage: "square.and.arrow.up") { openSheet(.share(url), song) }
             }
@@ -3618,7 +3618,7 @@ struct SongScreen: View {
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if !selecting {
                         Button { library.playNext(song) } label: { Label("Después", systemImage: "text.line.first.and.arrowtriangle.forward") }.tint(accent)
-                        Button { withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavorite(song) } } label: { Label("Favorito", systemImage: song.favorite == true ? "star.fill" : "star") }.tint(accent)
+                        Button { withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavorite(song) } } label: { Label("Favorito", systemImage: song.favorite == true ? "star.fill" : "star") }.tint(accent)
                         }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -4157,7 +4157,7 @@ private final class SongListController: UIViewController, UITableViewDelegate {
         later.backgroundColor = UIColor(model.accent)
         let favorite = UIContextualAction(style: .normal, title: "Favorito") { [weak self] _, _, done in
             guard let self else { done(false); return }
-            withAnimation(self.model.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) {
+            withAnimation(self.model.reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) {
                 self.model.library.toggleFavorite(song)
             }
             done(true)
@@ -4201,7 +4201,7 @@ private final class SongListController: UIViewController, UITableViewDelegate {
             UIAction(title: model.library.isFav(song) ? L("Quitar favorito") : L("Favorito"),
                      image: UIImage(systemName: model.library.isFav(song) ? "star.fill" : "star")) { [weak self] _ in
                 guard let self else { return }
-                withAnimation(self.model.reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) {
+                withAnimation(self.model.reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) {
                     library.toggleFavorite(song)
                 }
             }
@@ -4570,15 +4570,17 @@ private struct PlayerSongActions<MenuContent: View>: View, Equatable {
     let effects: Bool
     /// Iconos píxel de Yax IA (la fila de la cola usa el icono normal).
     let pixel: Bool
+    /// b215: resumen del estado que cambia el contenido del menú (modo, repetir, coche, listas...). Con `.equatable()` el «...» ya no se reconstruye en cada actualización del progreso.
+    let stateKey: Int
     let toggleFav: (Song) -> Void
     let menuContent: () -> MenuContent
-    init(song: Song?, fav: Bool, yaxActive: Bool, accentName: String, effects: Bool, pixel: Bool,
+    init(song: Song?, fav: Bool, yaxActive: Bool, accentName: String, effects: Bool, pixel: Bool, stateKey: Int = 0,
          toggleFav: @escaping (Song) -> Void, @ViewBuilder menuContent: @escaping () -> MenuContent) {
         self.song = song; self.fav = fav; self.yaxActive = yaxActive; self.accentName = accentName
-        self.effects = effects; self.pixel = pixel; self.toggleFav = toggleFav; self.menuContent = menuContent
+        self.effects = effects; self.pixel = pixel; self.stateKey = stateKey; self.toggleFav = toggleFav; self.menuContent = menuContent
     }
     static func == (a: PlayerSongActions, b: PlayerSongActions) -> Bool {
-        a.song == b.song && a.fav == b.fav && a.yaxActive == b.yaxActive && a.accentName == b.accentName && a.effects == b.effects && a.pixel == b.pixel
+        a.song == b.song && a.fav == b.fav && a.yaxActive == b.yaxActive && a.accentName == b.accentName && a.effects == b.effects && a.pixel == b.pixel && a.stateKey == b.stateKey
     }
     private var accent: Color { Accent(rawValue: accentName)?.color ?? Accent.white.color }
     var body: some View {
@@ -4813,15 +4815,19 @@ struct PlayerView: View {
                                             artistLink(shownSong, font: yax.active ? Font.system(.subheadline, design: .monospaced) : .subheadline, lines: 1)
                                         }
                                         Spacer(minLength: 0)
-                                        PlayerSongActions(song: shownSong, fav: shownSong.map { library.isFav($0) } ?? false, yaxActive: yax.active, accentName: accentName, effects: false, pixel: true,
-                                                          toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavoriteAny(s) } },
-                                                          menuContent: { playerMenu })
+                                        PlayerSongActions(song: shownSong, fav: shownSong.map { library.isFav($0) } ?? false, yaxActive: yax.active, accentName: accentName, effects: false, pixel: true, stateKey: menuKey,
+                                                          toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavoriteAny(s) } },
+                                                          menuContent: { playerMenu }).equatable()
                                     }
                                     .padding(.leading, 68)
                                     .transition(.asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.3).delay(0.15)),
                                                             removal: .opacity.animation(.easeInOut(duration: 0.2))))
                                 }
                             }
+                            // b215: con historial, la cabecera (carátula, título, ★, «...») es la fila de la canción actual DENTRO de la lista y se mueve con ella, como en el vídeo.
+                            .frame(height: (showQueue && !library.queueHistory.isEmpty) ? 0 : nil)
+                            .opacity((showQueue && !library.queueHistory.isEmpty) ? 0 : 1)
+                            .allowsHitTesting(!(showQueue && !library.queueHistory.isEmpty))
                     }
                     if showQueue && !radioMode {
                         VStack(spacing: expanded ? 16 : 12) {
@@ -4898,9 +4904,9 @@ struct PlayerView: View {
                         // 3.4.8: el indicador de carga ya no suma altura al bloque del título (al aparecer/desaparecer con el estado
                         // de una canción online movía todo el reproductor); se dibuja encima, sin ocupar sitio.
                         .overlay(alignment: .bottomTrailing) { if !library.onlineStatus.isEmpty { ProgressView().controlSize(.small).tint(accent) } }
-                        PlayerSongActions(song: shownSong, fav: shownSong.map { library.isFav($0) } ?? false, yaxActive: yax.active, accentName: accentName, effects: true, pixel: true,
-                                          toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavoriteAny(s) } },
-                                          menuContent: { playerMenu })
+                        PlayerSongActions(song: shownSong, fav: shownSong.map { library.isFav($0) } ?? false, yaxActive: yax.active, accentName: accentName, effects: true, pixel: true, stateKey: menuKey,
+                                          toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavoriteAny(s) } },
+                                          menuContent: { playerMenu }).equatable()
                         }
                     } }
                     }
@@ -5212,10 +5218,17 @@ struct PlayerView: View {
     // Editar canción, Añadir a lista, Ir a, Eliminar), con las funciones reales de MusiX. No se incluyen
     // «Vista de portada completa», «Mood» ni «Ver canción»: no existen en MusiX. Las funciones extra de
     // MusiX (modo, letras, EQ, mando) quedan debajo.
+    private var menuKey: Int {
+        var h = Hasher()
+        h.combine(library.shuffle); h.combine(library.mixEnabled); h.combine(library.crossfadeEnabled)
+        h.combine(library.repeatMode == .off ? 0 : (library.repeatMode == .all ? 1 : 2))
+        h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id)
+        return h.finalize()
+    }
     @ViewBuilder private var playerMenu: some View {
         if let song = shownSong {
             Button(library.isFav(song) ? L("Quitar favorito") : L("Favorito"), systemImage: library.isFav(song) ? "star.fill" : "star") {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavoriteAny(song) }
+                withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavoriteAny(song) }
             }
             // b201 (BUILD 9, feedback suyo): «Exportar» sale del menú; compartir ahora genera la
             // tarjeta chula de lo que suena (la misma del Wrapped), y el modo coche también entra aquí.
@@ -5418,14 +5431,6 @@ struct PlayerView: View {
             // y el historial queda arriba: se ve al tirar hacia abajo. Sin cabecera flotante ni huecos calculados (en b157 se solapaban).
             if !history.isEmpty {
                 Section {
-                    HStack {
-                        Text(L("Historial")).font(.system(.title3, weight: .bold))
-                        Spacer()
-                        Button { Haptics.select(); withAnimation(motion) { library.clearQueueHistory() } } label: {
-                            Text(L("Borrar")).font(.system(.subheadline, weight: .semibold)).foregroundStyle(.secondary)
-                        }.buttonStyle(.plain)
-                    }
-                    .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     ForEach(history) { song in
                         Button { Haptics.tap(); library.requestPlay(song) } label: {
                             HStack(spacing: 12) {
@@ -5439,15 +5444,23 @@ struct PlayerView: View {
                         }.buttonStyle(.plain).accessibilityLabel(L("Volver a ") + song.displayTitle)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                     }
+                } header: {
+                    HStack {
+                        Text(L("Historial")).font(.system(.title3, weight: .bold)).foregroundStyle(.primary).textCase(nil)
+                        Spacer()
+                        Button { Haptics.select(); withAnimation(motion) { library.clearQueueHistory() } } label: {
+                            Text(L("Borrar")).font(.system(.subheadline, weight: .semibold)).foregroundStyle(.secondary).textCase(nil)
+                        }.buttonStyle(.plain)
+                    }.padding(.horizontal, 16)
                 }
             }
             // b209 (BUILD 11): un solo scroll como en el video: Historial, la canción actual como cabecera y las pastillas, y «A continuación».
             Section {
                 if !history.isEmpty, let current = shownSong {
-                    queueCurrentRow(current)
+                    queueCurrentRow(current).id("queueNow")
                         .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
                 }
-                queueModePills.id("queueNow")
+                queueModePills.id(history.isEmpty ? "queueNow" : "queuePills")
                     .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 10, trailing: 10))
             }
             if !library.forwardSongs.isEmpty {
@@ -5561,9 +5574,9 @@ struct PlayerView: View {
                 Text(song.displayArtist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
-            PlayerSongActions(song: song, fav: library.isFav(song), yaxActive: yax.active, accentName: accentName, effects: false, pixel: false,
-                              toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavoriteAny(s) } },
-                              menuContent: { playerMenu })
+            PlayerSongActions(song: song, fav: library.isFav(song), yaxActive: yax.active, accentName: accentName, effects: false, pixel: false, stateKey: menuKey,
+                              toggleFav: { s in withAnimation(reduceMotion ? nil : .spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavoriteAny(s) } },
+                              menuContent: { playerMenu }).equatable()
         }
         .buttonStyle(.plain)
     }
@@ -5690,6 +5703,8 @@ struct LocalVideoCover: View {
     @State private var videoURL: URL?
     @State private var loadedID: UUID?
     @State private var picking = false
+    @State private var pickingPhoto = false
+    @State private var photoSel: [PhotosPickerItem] = []
     @State private var showFull = false
     var body: some View {
         #if os(iOS)
@@ -5707,11 +5722,14 @@ struct LocalVideoCover: View {
                 VStack {
                     HStack {
                         Spacer()
-                        Button { picking = true } label: {
+                        Menu {
+                            Button { picking = true } label: { Label(L("Desde Archivos"), systemImage: "folder") }
+                            Button { pickingPhoto = true } label: { Label(L("Desde Fototeca"), systemImage: "photo.on.rectangle") }
+                        } label: {
                             Label(L("Elige el vídeo otra vez"), systemImage: "film")
                                 .font(.caption.weight(.semibold)).foregroundStyle(.white)
                                 .padding(.horizontal, 12).padding(.vertical, 7).background(.black.opacity(0.6), in: Capsule())
-                        }.buttonStyle(.plain)
+                        }
                         Spacer()
                     }
                     Spacer()
@@ -5721,6 +5739,16 @@ struct LocalVideoCover: View {
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
             if case .success(let picked) = result, let song = library.currentSong {
                 Task { if await library.attachVideo(picked, to: song) { videoURL = library.videoFileURL(for: song) } }
+            }
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photoSel, maxSelectionCount: 1, matching: .videos)
+        .onChange(of: photoSel) { items in
+            guard let item = items.first, let song = library.currentSong else { return }
+            photoSel = []
+            Task {
+                if let received = try? await item.loadTransferable(type: ImportedVideo.self), await library.attachVideo(received.url, to: song) {
+                    videoURL = library.videoFileURL(for: song)
+                }
             }
         }
         .task(id: library.currentSong?.id) {
@@ -6257,7 +6285,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b214").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b216").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -7281,7 +7309,7 @@ struct SongEditor: View {
                     .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 20))
                     editorPill(icon: "star", title: L("Favorito"), trailing: AnyView(
                         Toggle("", isOn: Binding(get: { library.song(withID: song.id)?.favorite == true }, set: { _ in
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) { library.toggleFavorite(song) }
+                            withAnimation(.spring(response: 0.16, dampingFraction: 0.6)) { library.toggleFavorite(song) }
                         })).labelsHidden().tint(accent)
                     ))
                     editorPill(icon: "e.square", title: L("Contenido explícito (E)"), trailing: AnyView(
@@ -8881,7 +8909,7 @@ struct HomeMixScreen: View {
                         Menu {
                             Button { library.playNext(song) } label: { Label(L("Reproducir a continuación"), systemImage: "text.line.first.and.arrowtriangle.forward") }
                             Button { library.enqueue(song) } label: { Label(L("Añadir a la cola"), systemImage: "text.badge.plus") }
-                            Button(song.favorite == true ? L("Quitar favorito") : L("Añadir favorito"), systemImage: song.favorite == true ? "star.fill" : "star") { library.toggleFavorite(song) }
+                            Button(library.isFav(song) ? L("Quitar favorito") : L("Añadir favorito"), systemImage: library.isFav(song) ? "star.fill" : "star") { library.toggleFavorite(song) }
                             Button(L("Eliminar de Musyx"), role: .destructive) { delete(song) }
                         } label: {
                             Image(systemName: "ellipsis").foregroundStyle(.white.opacity(0.8))
