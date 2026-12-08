@@ -73,6 +73,28 @@ jobs:
           xcrun simctl io "$SIM_UDID" screenshot capturas/musyx-home-$FECHA.png
           ls -la capturas/
 
+      - name: Capturas de demostracion (solo simulador, modo demo)
+        if: success()
+        run: |
+          APP_ID=com.yax.musix.iphone
+          FECHA=$(date +%Y%m%d-%H%M)
+          mkdir -p capturas/demo
+          xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen seed || true
+          sleep 75
+          xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          sleep 2
+          for S in queue queue-history video video-viejo settings settings-biblioteca; do
+            xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen $S || true
+            sleep 16
+            xcrun simctl io "$SIM_UDID" screenshot capturas/demo/$S-$FECHA-a.png || true
+            sleep 3
+            xcrun simctl io "$SIM_UDID" screenshot capturas/demo/$S-$FECHA-b.png || true
+            xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+            sleep 2
+          done
+          ls -la capturas/demo/
+
       - name: Guardar captura en el repo
         if: success()
         run: |

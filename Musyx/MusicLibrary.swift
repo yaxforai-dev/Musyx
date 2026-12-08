@@ -5144,3 +5144,12 @@ extension MusicLibrary {
         updateNowPlaying()
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// b214: solo simulador y solo en Debug. Ayudas para las capturas de demostración del CI; no existen en la app que se instala en el iPhone.
+extension MusicLibrary {
+    func demoPlay(_ song: Song) { playFromStart(song) }
+    func demoSetHistory(_ ids: [UUID]) { history = ids }
+    func demoDropVideoCopy(_ song: Song) { removeVideoCopies(song.id) }
+}
+#endif

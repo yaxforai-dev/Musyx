@@ -1,4 +1,4 @@
-MUSYX 4.0.0 beta 4 · b213  (BUILD 11)  [sustituye a b209 a b212]
+MUSYX 4.0.0 beta 4 · b214  (BUILD 11)  [sustituye a b209 a b213]
 Estado: ESCRITO, SIN PROBAR EN EL MOVIL. (Si ves "compilado en CI" abajo, solo significa que compila; las animaciones no se han visto en un dispositivo.)
 Base: b208. No se ha tocado la firma. No se ha quitado ninguna funcion ni animacion.
 
@@ -52,17 +52,19 @@ Funciones nuevas (8):
 8) FALLO CORREGIDO: CARATULA DEBAJO DEL VIDEO
 - Con un videoclip puesto, la caratula grande se veia arriba y abajo del video. Ahora se oculta por completo mientras el video esta en el hueco de la caratula (el video 16:9 queda centrado sobre el fondo, sin caratula detras).
 
-9) DESLIZADOR IMAGEN | VIDEO (b213)
+9) DESLIZADOR IMAGEN | VIDEO (b214)
 - El iconito redondo de arriba a la derecha de la caratula se ha cambiado por un deslizador pequeno, arriba y centrado: icono de imagen a un lado, de video al otro, con el fondo claro deslizandose. Sirve para el video propio y para el videoclip de YouTube.
 - En YouTube, el modo Automatico (por defecto, segun la pista) sigue siendo el estado de partida; al tocar el deslizador se fija Video o Imagen.
 
-10) DONDE SE GUARDAN LOS VIDEOS (b213)
+10) DONDE SE GUARDAN LOS VIDEOS (b214)
 - Ajustes > Biblioteca y descargas > Videos > "Guardar videos descargados": Solo en Musyx (por defecto) / En Musyx y en Archivos / En Musyx y en Fotos (solo iPhone/iPad).
 - Siempre queda una copia dentro de Musyx (la necesita el boton Video/Imagen, el mini reproductor y el mini mando). Archivos = misma carpeta que las descargas de audio. Fotos = carrete, iOS pide permiso solo para anadir; si lo niegas, la app avisa y el video sigue en Musyx.
 - Solo afecta a los videos que DESCARGAS del streaming; los que importas tu desde Archivos ya estan donde los pusiste.
 - Limite: iOS no deja a una app elegir una carpeta de Fotos propia ni borrar de Fotos; y no hay una carpeta distinta para videos en Archivos (usa la de descargas).
 
-11) CAMBIOS DE b213 (sobre b212; sin compilar aqui, ESCRITO SIN PROBAR)
+0) b214 = b213 + MODO DEMO SOLO PARA EL SIMULADOR DEL CI (para sacar capturas reales). Va envuelto en #if DEBUG y targetEnvironment(simulator): no existe en la app que instalas en el iPhone ni en Release, y no hace nada sin el argumento de arranque -demoScreen. Nada de la app cambia.
+
+11) CAMBIOS DE b213 (siguen valiendo) (sobre b212; sin compilar aqui, ESCRITO SIN PROBAR)
 - Los vídeos no se veían: en b209-b212 yo ocultaba la carátula con una opacidad aplicada DESPUÉS de los overlays, así que también se ocultaba el vídeo (que es un overlay). Ahora la opacidad se aplica solo a la carátula, antes de poner el vídeo.
 - Cola: quitadas las pastillas Fundido y Mix. Quedan exactamente 4 como en tu vídeo: aleatorio, repetir, ∞ y la cuarta (clara, dos círculos) que vuelve a poner en cola lo escuchado. Fundido sigue en Ajustes > Audio y ahora también en el menú «...» del reproductor > Modo, junto a Mix (que ya estaba).
 - Vídeo propio (offline): los vídeos importados ANTES de b209 solo tienen audio guardado. Si la canción es un vídeo sin copia, sale arriba de la carátula el botón «Elige el vídeo otra vez»: eliges el mismo archivo en Archivos y desde entonces se ve (y funcionan el deslizador imagen|vídeo y el mini mando). Los importados desde b209 ya guardan el vídeo solos.
@@ -77,4 +79,4 @@ SUPUESTOS (dime si no):
 - Reproduccion automatica solo con musica local.
 - Del menu "..." del video no se anadieron Crear emisora / Ver creditos / Sugerir menos (no existen en Musyx).
 
-Version: CURRENT_PROJECT_VERSION 209 x6 y etiqueta "Version 4.0.0 beta 4 · b213" en Acerca de.
+Version: CURRENT_PROJECT_VERSION 209 x6 y etiqueta "Version 4.0.0 beta 4 · b214" en Acerca de.

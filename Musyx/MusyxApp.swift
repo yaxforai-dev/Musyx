@@ -10,6 +10,9 @@ import AppKit
 import ActivityKit
 #endif
 import WidgetKit
+#if DEBUG && targetEnvironment(simulator)
+import AVFoundation
+#endif
 
 @main
 struct MusixApp: App {
@@ -60,11 +63,19 @@ struct MusixApp: App {
                 Task { await MusyxAccount.shared.refresh(); MandoService.shared.syncSession() }
                 ListeningStats.shared.attach(library)
                 library.restoreSession()
+#if DEBUG && targetEnvironment(simulator)
+                if let screen = UserDefaults.standard.string(forKey: "demoScreen") { Task { await DemoMode.run(library: library, screen: screen) } }
+#endif
                 // b209 (BUILD 11): «Reanudar al abrir» (Ajustes > Reproducción): la última canción empieza a sonar sola.
                 if UserDefaults.standard.bool(forKey: "resumeOnOpen"), library.currentID != nil {
                     Task { @MainActor in try? await Task.sleep(nanoseconds: 800_000_000); if !library.isPlaying { library.togglePlayback() } }
                 }
-                if ListenNudge.enabled, !ProcessInfo.processInfo.isiOSAppOnMac { ListenNudge.requestPermission() }
+                #if DEBUG && targetEnvironment(simulator)
+                let demoActive = UserDefaults.standard.string(forKey: "demoScreen") != nil
+                #else
+                let demoActive = false
+                #endif
+                if ListenNudge.enabled, !demoActive, !ProcessInfo.processInfo.isiOSAppOnMac { ListenNudge.requestPermission() }
             }
                 .onOpenURL { url in
                     // Widgets: musix://play, musix://shuffle, musix://streaming
@@ -476,3 +487,123 @@ enum NowPlayingActivity {
         return nil
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// b214: modo demostración SOLO para el simulador del CI (argumento de arranque -demoScreen). Crea canciones y vídeos de prueba generados
+/// por código, abre cada pantalla y deja que el CI haga la captura. No existe fuera de Debug + simulador.
+enum DemoMode {
+    static func wav(_ name: String, _ freq: Double, _ seconds: Int) -> URL? {
+        let rate = 22050
+        let count = rate * seconds
+        var data = Data()
+        func u32(_ value: UInt32) { var x = value.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func u16(_ value: UInt16) { var x = value.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        data.append("RIFF".data(using: .ascii)!); u32(UInt32(36 + count * 2)); data.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        data.append("data".data(using: .ascii)!); u32(UInt32(count * 2))
+        var samples = [Int16](repeating: 0, count: count)
+        for index in 0..<count { samples[index] = Int16(sin(2 * Double.pi * freq * Double(index) / Double(rate)) * 6000) }
+        samples.withUnsafeBytes { data.append(contentsOf: $0) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".wav")
+        do { try data.write(to: url); return url } catch { return nil }
+    }
+    static func video(_ name: String, _ seconds: Int) async -> URL? {
+        let tmp = FileManager.default.temporaryDirectory
+        let silent = tmp.appendingPathComponent("solo-imagen-" + name + ".mp4")
+        let out = tmp.appendingPathComponent(name + ".mp4")
+        try? FileManager.default.removeItem(at: silent)
+        try? FileManager.default.removeItem(at: out)
+        guard let writer = try? AVAssetWriter(outputURL: silent, fileType: .mp4) else { return nil }
+        let settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 320]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        let attributes: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA), kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 320]
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: attributes)
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        let fps = 15
+        let total = seconds * fps
+        for frame in 0..<total {
+            while !input.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 5_000_000) }
+            guard let pool = adaptor.pixelBufferPool else { return nil }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            guard let pixels = buffer else { return nil }
+            CVPixelBufferLockBaseAddress(pixels, [])
+            let info: UInt32 = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            if let context = CGContext(data: CVPixelBufferGetBaseAddress(pixels), width: 320, height: 320, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels), space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info) {
+                let t = Double(frame) / Double(total)
+                context.setFillColor(CGColor(red: 0.1 + 0.8 * t, green: 0.2, blue: 0.9 - 0.7 * t, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 320, height: 320))
+                context.setFillColor(CGColor(red: 1, green: 0.8, blue: 0.1, alpha: 1))
+                context.fillEllipse(in: CGRect(x: 20 + 220 * t, y: 110, width: 60, height: 100))
+            }
+            CVPixelBufferUnlockBaseAddress(pixels, [])
+            adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(frame), timescale: Int32(fps)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed, let sound = wav("sonido-" + name, 220, seconds) else { return nil }
+        let videoAsset = AVURLAsset(url: silent)
+        let audioAsset = AVURLAsset(url: sound)
+        guard let videoSource = try? await videoAsset.loadTracks(withMediaType: .video).first,
+              let audioSource = try? await audioAsset.loadTracks(withMediaType: .audio).first else { return nil }
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: Double(seconds) - 0.2, preferredTimescale: 600))
+        do {
+            try videoTrack.insertTimeRange(range, of: videoSource, at: .zero)
+            try audioTrack.insertTimeRange(range, of: audioSource, at: .zero)
+        } catch { return nil }
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetMediumQuality) else { return nil }
+        exporter.outputURL = out
+        exporter.outputFileType = .mp4
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            exporter.exportAsynchronously { continuation.resume() }
+        }
+        return exporter.status == .completed ? out : nil
+    }
+    static func post(_ name: String) { NotificationCenter.default.post(name: Notification.Name("musyxDemo"), object: name) }
+    @MainActor static func run(library: MusicLibrary, screen: String) async {
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        if library.songs.count < 8 {
+            var urls: [URL] = []
+            let freqs: [Double] = [262, 294, 330, 349, 392, 440]
+            for (index, freq) in freqs.enumerated() { if let url = wav("Demo " + String(index + 1), freq, 20) { urls.append(url) } }
+            if let url = await video("Vídeo demo", 20) { urls.append(url) }
+            if let url = await video("Vídeo viejo", 20) { urls.append(url) }
+            await library.importFiles(urls)
+            if let old = library.songs.first(where: { $0.title == "Vídeo viejo" }) { library.demoDropVideoCopy(old) }
+        }
+        if screen == "seed" { return }
+        var plain: [Song] = library.songs.filter { $0.isVideo != true && $0.title.hasPrefix("Demo ") }.sorted { $0.title < $1.title }
+        if plain.isEmpty { plain = library.songs.filter { $0.isVideo != true } }
+        let target: Song?
+        switch screen {
+        case "video": target = library.songs.first(where: { $0.title == "Vídeo demo" })
+        case "video-viejo": target = library.songs.first(where: { $0.title == "Vídeo viejo" })
+        default: target = plain.first
+        }
+        if screen.hasPrefix("settings") {
+            post(screen)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            post(screen)
+            return
+        }
+        guard let song = target else { return }
+        library.demoPlay(song)
+        library.demoSetHistory(plain.filter { $0.id != song.id }.prefix(4).map { $0.id })
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        post("player")
+        if screen == "queue" || screen == "queue-history" {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            post("queue")
+        }
+        if screen == "queue-history" {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            post("queue-history")
+        }
+    }
+}
+#endif

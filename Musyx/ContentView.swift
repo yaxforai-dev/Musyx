@@ -493,6 +493,9 @@ struct ContentView: View {
         #endif
     }
     @State private var playerPresentation = PlayerPresentationState()
+#if DEBUG && targetEnvironment(simulator)
+    @State private var demoSettings = false
+#endif
     /// 3.0.0 Alpha 11.4: espacio de nombres de la transición zoom mini<->reproductor (iOS 18+).
     @Namespace private var playerNS
     /// 3.0.0 Alpha 11.7: espacio para el zoom tarjeta -> Novedades (iOS 18+).
@@ -2392,6 +2395,16 @@ struct ContentView: View {
         // 4.0.0 beta 4 rehecho (punto 11): aviso antes de que una canción nueva borre la cola de
         // «A continuación». Tres opciones: Reproducir (la sustituye), Añadir a la cola (la conserva)
         // o Cancelar. La canción se captura al presentar, como en «Canción duplicada».
+#if DEBUG && targetEnvironment(simulator)
+            .onReceive(NotificationCenter.default.publisher(for: Notification.Name("musyxDemo"))) { note in
+                switch note.object as? String ?? "" {
+                case "player": openPlayer()
+                case "settings", "settings-biblioteca": demoSettings = true
+                default: break
+                }
+            }
+            .fullScreenCover(isPresented: $demoSettings) { NavigationStack { SettingsView(library: library, accent: accent) } }
+#endif
             .alert(L("Solo con Wi-Fi"), isPresented: Binding(get: { library.networkNotice != nil }, set: { if !$0 { library.networkNotice = nil } })) { Button("Vale") { library.networkNotice = nil } } message: { Text(library.networkNotice ?? "") }
             .alert(L("¿Sustituir la cola?"), isPresented: Binding(get: { library.pendingQueueWipe != nil }, set: { if !$0 { library.pendingQueueWipe = nil } })) {
             if let request = library.pendingQueueWipe {
@@ -5168,6 +5181,12 @@ struct PlayerView: View {
         }
         .onAppear { Diagnostics.log("PLAYER aparece"); library.refreshRoute() }
         .modifier(KeepAwakeModifier(active: keepAwake && visible && library.isPlaying))
+#if DEBUG && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("musyxDemo"))) { note in
+            let name = note.object as? String ?? ""
+            if name == "queue" || name == "queue-history" { var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { showQueue = true } }
+        }
+#endif
         // 3.0.3 Beta 2: con el panel aparcado el estado ya no se reinicia solo al cerrar; al
         // reabrir se restaura el mismo estado inicial de antes (caratula, sin cola ni letras).
         .onChange(of: visible) { _, isVisible in
@@ -5518,6 +5537,11 @@ struct PlayerView: View {
         .contentMargins(.bottom, 24, for: .scrollContent)
         .contentMargins(.top, 8, for: .scrollContent)
         .onAppear { scrollQueueToNow(proxy) }
+#if DEBUG && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("musyxDemo"))) { note in
+            if note.object as? String == "queue-history", let first = history.first { proxy.scrollTo(first.id, anchor: .top) }
+        }
+#endif
         }
     }
     private func scrollQueueToNow(_ proxy: ScrollViewProxy) {
@@ -5882,6 +5906,12 @@ struct SettingsView: View {
         }
         .onChange(of: nudgeEnabled) { _, on in if on { ListenNudge.requestPermission() } }
         .onChange(of: liveActivityOn) { _, on in if !on { NowPlayingActivity.endLiveActivitiesOnly() } }
+#if DEBUG && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("musyxDemo"))) { note in
+            if note.object as? String == "settings-biblioteca" { demoDest = "biblioteca" }
+        }
+        .navigationDestination(item: $demoDest) { _ in paginaBiblioteca.miniPlayerInset() }
+#endif
     }
 
     // 4.0.0 b209 (BUILD 11): Ajustes remodelado. La raiz lista 5 categorias; cada una abre su pagina con las
@@ -5896,6 +5926,9 @@ struct SettingsView: View {
     @AppStorage("autoplaySimilar") private var autoplaySimilar = false
     @AppStorage("remainingTime") private var remainingTime = true
     @State private var cacheBytes: Int64 = 0
+#if DEBUG && targetEnvironment(simulator)
+    @State private var demoDest: String?
+#endif
     @State private var confirmClearCache = false
 
     private func settingsPage<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
@@ -6224,7 +6257,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b213").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b214").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
