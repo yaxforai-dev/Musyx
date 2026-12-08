@@ -1166,7 +1166,7 @@ struct LyricsBody: View {
     /// y las palabras cantadas quedan ya blancas. TimelineView da el movimiento fino; el reloj de
     /// reproducción solo publica 4 veces por segundo.
     @ViewBuilder private func karaokeLine(_ line: WordLine) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playing || !visible)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !playing || !visible)) { context in
             let now = clock.live(at: context.date, playing: playing)
             KaraokeWords(line: line, now: now)
         }
@@ -1177,7 +1177,7 @@ struct LyricsBody: View {
     /// ahora el blanco la recorre poco a poco de izquierda a derecha entre su tiempo y el de la siguiente
     /// línea (aproximación honesta: la fuente no da tiempos por palabra para esa canción).
     @ViewBuilder private func progressiveLine(_ line: LyricLine, next: Double?) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !playing || !visible)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !playing || !visible)) { context in
             let now = clock.live(at: context.date, playing: playing)
             let end = next ?? (clock.duration > line.time ? clock.duration : line.time + 4)
             let span = end - line.time

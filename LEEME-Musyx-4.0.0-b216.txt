@@ -1,1 +1,20 @@
-b216 en preparacion
+Musyx 4.0.0 beta 4 · b216
+ESCRITO, SIN COMPILAR NI PROBAR EN MOVIL (ver estado de CI en el mensaje).
+
+CAMBIOS
+1. Pastillas de la cola con forma de capsula. La 4a (la del Mix) ahora activa/desactiva el Mix (icono de dos circulos, claro = activo). "Volver a reproducir lo escuchado" pasa al menu de los tres puntos del reproductor.
+2. Reproductor en streaming: en los tres puntos, seccion "Streaming": Descargar cancion, Descargar video (solo YouTube), Guardar en biblioteca.
+3. Boton "+" de Biblioteca: el menu (Fototeca / Archivos) nace del propio "+".
+4. Deslizar en el historial de la cola: a la izquierda "Quitar", a la derecha "A Cola". En una lista de reproduccion, deslizar tambien ofrece "Quitar" (de la lista, sin borrar la cancion).
+5. Animacion de SALIDA de la letra cambiada: ahora se encoge desde arriba y se desvanece rapido (antes igual que la entrada).
+6. Informacion de album (ano, etc.) detras del boton "Mas informacion", en album local y en album online.
+7. Cola online infinita: cuando quedan pocas canciones se rellena sola con tus artistas mas escuchados y el artista que suena.
+8. Canciones de albumes de iTunes: si la coincidencia estricta falla, prueba otras busquedas y fuentes; solo da error si no hay red.
+9. Fluidez: letra a 60 fps (antes 30). La mezcla de portadas sigue a 30 (tope puesto a proposito por CPU). ProMotion ya estaba activado en Info.plist.
+10. Del b215 (siguen): cola con cabecera, estrellas, "Elige el video otra vez", importacion sin duplicados, subida continua de palabras.
+
+NO HECHO / SIN VERIFICAR
+- Descarga real de YouTube: pendiente del resultado del test de CI.
+- Mix en streaming: no hecho (el streaming no mezcla).
+- Boton de video en el reproductor online, tres puntos que "se recargan" y estrella: no pude reproducirlo sin el movil; necesito saber que version probaste.
+- IA/feed nuevo: pendiente de saber que quieres exactamente.

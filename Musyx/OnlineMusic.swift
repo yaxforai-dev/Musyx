@@ -1930,6 +1930,7 @@ final class OnlinePlayback: ObservableObject {
         VocalStreamTap.clearCurrent()
         VocalVoiceStore.shared.setProtected([], owner: "stream")
         wantsPlaying = true; endFired = false; self.track = track; playlist = list; index = list.firstIndex(of: track) ?? 0
+        refillIfNeeded()
         // 4.0.0 beta 4 rehecho (punto 4): se reinicia la marca de vídeo; si la pista nueva es un
         // videoclip, loadTask la activa al resolver el stream progresivo.
         isVideoPlayback = false
@@ -2158,6 +2159,34 @@ final class OnlinePlayback: ObservableObject {
         elapsed = target; nowPlaying()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
             Task { @MainActor [weak self] in self?.nowPlaying() }
+        }
+    }
+    /// b216: la cola del streaming no se acaba: cuando quedan pocas canciones se rellena sola con artistas de lo que más escuchas
+    /// (estadísticas locales) y del artista que suena, sin repetir lo ya puesto. Sin red o sin resultados no hace nada.
+    private var refillTask: Task<Void, Never>?
+    private var refillFailures = 0
+    private func refillIfNeeded() {
+        guard refillTask == nil, refillFailures < 3, playlist.count - index <= 4, let current = track else { return }
+        let have = Set(playlist.map(\.id))
+        var names: [String] = ListeningStats.shared.topArtists(8).map(\.name)
+        names.shuffle()
+        names = Array(ArtistCredit.names(current.artist).prefix(1)) + names.prefix(3)
+        refillTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var added: [OnlineTrack] = []
+            var seen = have
+            for name in names where !name.isEmpty {
+                if let found = try? await self.catalog.searchSongsAndVideos(name, source: .youtube) {
+                    for item in found.filter({ $0.looksLikeVideo == false }).shuffled().prefix(5) where seen.insert(item.id).inserted { added.append(item) }
+                }
+                if added.count >= 12 { break }
+            }
+            self.refillTask = nil
+            guard !Task.isCancelled else { return }
+            if added.isEmpty { self.refillFailures += 1; return }
+            self.refillFailures = 0
+            self.objectWillChange.send()
+            self.playlist.append(contentsOf: added)
         }
     }
     func next() {
@@ -3320,7 +3349,8 @@ struct ArtistAlbumScreen: View {
                         }.accessibilityLabel(L("Guardar álbum en Biblioteca"))
                     }.buttonStyle(.borderless)
                 }.frame(maxWidth: .infinity).padding(.vertical, 12)
-                albumInfoBlock
+                // b216: año, fuente, etc. solo tras «Más información».
+                if albumInfoExpanded { albumInfoBlock }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(album.youtubePlaylistID != nil
                          ? "Canciones desde la lista oficial de este álbum en YouTube Music."
@@ -3451,9 +3481,27 @@ struct ArtistAlbumScreen: View {
                 let cleaned = ArtistCredit.key(SongLookup.clean(track.title))
                 return SongLookup.titleMatches(cleaned, titleKey: titleKey, artistKey: albumArtistKey) && OnlineArtistScreen.lenientCandidate(track, name: album.artist) && SongLookup.versionCompatible(soughtRaw: song.title, candidateRaw: track.title)
             } : nil
-            guard let chosen = hit else {
-                failure = "No hay una coincidencia fiable en YouTube para «" + song.title + "». No se reproduce nada por tu cuenta."
-                alternative = fallback
+            // b216: una canción de un álbum de iTunes NUNCA se queda en «no encontrado»: si la coincidencia estricta falla, se usa la segunda
+            // opción y, si tampoco, se prueban otras búsquedas (otras palabras, otras fuentes) hasta dar con una pista con el mismo título.
+            var picked: OnlineTrack? = hit ?? fallback
+            if picked == nil {
+                let queries = [song.title + " " + song.artist, song.artist + " " + song.title + " official audio", song.artist + " " + song.title + " topic", song.title + " " + album.title]
+                search: for query in queries {
+                    guard !Task.isCancelled else { return }
+                    for source in [OnlineSource.youtube, OnlineSource.audius] {
+                        guard let more = try? await catalog.search(query, source: source) else { continue }
+                        if let match = more.first(where: { track in
+                            let cleaned = ArtistCredit.key(SongLookup.clean(track.title))
+                            return SongLookup.titleMatches(cleaned, titleKey: titleKey, artistKey: albumArtistKey) && !track.looksLikeVideo
+                        }) ?? more.first(where: { SongLookup.titleMatches(ArtistCredit.key(SongLookup.clean($0.title)), titleKey: titleKey, artistKey: albumArtistKey) }) {
+                            picked = match; break search
+                        }
+                    }
+                }
+            }
+            if picked == nil { picked = found.first(where: { !$0.looksLikeVideo }) ?? found.first }
+            guard let chosen = picked else {
+                failure = "No he podido encontrar «" + song.title + "» en ninguna fuente ahora mismo; revisa la conexión y vuelve a tocarla."
                 return
             }
             guard !Task.isCancelled else { return }

@@ -2169,6 +2169,11 @@ final class MusicLibrary: ObservableObject {
         }
         return result.reversed()
     }
+    /// b216: quitar UNA canción del historial (deslizando); solo canciones de la biblioteca (el historial del streaming no se edita una a una).
+    func removeFromHistory(_ id: UUID) {
+        history.removeAll { $0 == id }
+        historyChanges &+= 1
+    }
     func clearQueueHistory() {
         history = []
         online.clearPreviousTracks()

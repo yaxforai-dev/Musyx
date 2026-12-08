@@ -1649,8 +1649,17 @@ struct ContentView: View {
                     Button { withAnimation(motion) { editPins = false } } label: { Image(systemName: "checkmark") }
                         .accessibilityLabel(L("Listo"))
                 } else {
+                    // b216: el menú de añadir música nace del propio «+» (antes salía abajo en el centro).
+                    #if os(iOS)
+                    Menu {
+                        Button { Haptics.select(); photoPickerShown = true } label: { Label(L("Fototeca"), systemImage: "photo.on.rectangle") }
+                        Button { Haptics.select(); importer = true } label: { Label(L("Archivos"), systemImage: "folder") }
+                    } label: { Image(systemName: "plus") }
+                        .accessibilityLabel(L("Importar música"))
+                    #else
                     Button { Haptics.select(); startImport() } label: { Image(systemName: "plus") }
                         .accessibilityLabel(L("Importar música"))
+                    #endif
                     Menu {
                         Button { withAnimation(motion) { editPins = true } } label: { Label(L("Editar anclados"), systemImage: "pin") }
                         Button { editSections = true } label: { Label(L("Editar secciones"), systemImage: "slider.horizontal.3") }
@@ -3649,7 +3658,14 @@ struct SongScreen: View {
                     .font(.subheadline).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6).rowCanvas()
                 // b156 (BUILD 4, punto 4): más información en la página de álbum (artistas, género, compositores, canciones y duración).
-                if numbered { localAlbumInfo.rowCanvas() }
+                // b216: la información del álbum (artistas, género, compositores...) queda tras un botón «Más información».
+                if numbered {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button(localInfoOpen ? L("Menos información") : L("Más información")) { withAnimation { localInfoOpen.toggle() } }
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(accent).buttonStyle(.borderless).padding(.vertical, 6)
+                        if localInfoOpen { localAlbumInfo }
+                    }.rowCanvas()
+                }
             }
             if showHeader, let albumStrip { albumStrip.rowCanvas() }
             if let bottomStrip { bottomStrip.rowCanvas() }
@@ -3720,6 +3736,7 @@ struct SongScreen: View {
         // continuo desde arriba de la barra. Antes la fila repetía el degradado y dejaba un escalón visible bajo el título.
         Color.clear
     }
+    @State private var localInfoOpen = false
     private var localAlbumInfo: some View {
         var lines: [(String, String)] = []
         var artists: [String] = []
@@ -4175,7 +4192,17 @@ private final class SongListController: UIViewController, UITableViewDelegate {
             self?.model.delete(song); done(true)
         }
         remove.image = UIImage(systemName: "trash")
-        let config = UISwipeActionsConfiguration(actions: [remove])
+        // b216: dentro de una lista de reproducción, deslizar también permite QUITAR la canción de la lista (sin borrarla de la biblioteca).
+        var actions: [UIContextualAction] = [remove]
+        if let listID = model.playlistID {
+            let out = UIContextualAction(style: .normal, title: "Quitar") { [weak self] _, _, done in
+                self?.model.library.remove(song, from: listID); done(true)
+            }
+            out.image = UIImage(systemName: "minus.circle")
+            out.backgroundColor = UIColor.systemOrange
+            actions = [remove, out]
+        }
+        let config = UISwipeActionsConfiguration(actions: actions)
         config.performsFirstActionWithFullSwipe = false
         return config
     }
@@ -4862,8 +4889,9 @@ struct PlayerView: View {
                             // 3.0.0 Beta 1: al CERRAR las letras el fundido ya no lleva retraso; antes
                             // esperaba 0.2 s y la letra se quedaba flotando sobre la caratula y el
                             // titulo que ya habian vuelto, y parecia que se cerraba sin animacion.
+                            // b216: la SALIDA de la letra es otra, más rápida: se encoge un poco hacia arriba y se desvanece en 0,14 s (antes: solo fundido de 0,25 s).
                             .transition(.asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.3).delay(0.3)),
-                                                    removal: .opacity.animation(.easeInOut(duration: 0.25))))
+                                                    removal: .scale(scale: 0.94, anchor: .top).combined(with: .opacity).animation(.easeIn(duration: 0.14))))
                     }
                     if !showQueue && !(expanded && showLyrics) { HStack(spacing: 14) {
                         if radioMode, let station = radio.station {
@@ -5222,7 +5250,7 @@ struct PlayerView: View {
         var h = Hasher()
         h.combine(library.shuffle); h.combine(library.mixEnabled); h.combine(library.crossfadeEnabled)
         h.combine(library.repeatMode == .off ? 0 : (library.repeatMode == .all ? 1 : 2))
-        h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id)
+        h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id); h.combine(library.songs.count)
         return h.finalize()
     }
     @ViewBuilder private var playerMenu: some View {
@@ -5259,6 +5287,19 @@ struct PlayerView: View {
             Button(library.crossfadeEnabled ? L("Fundido ✓") : L("Fundido"), systemImage: "arrow.triangle.swap") { Haptics.select(); library.crossfadeEnabled.toggle() }
             Button(repeatLabel, systemImage: library.repeatMode == .one ? "repeat.1" : "repeat") { Haptics.select(); library.cycleRepeat() }
         }
+        // b216: en una canción de streaming, el «...» ofrece descargar la canción, descargar el vídeo y guardarla en la biblioteca.
+        if let track = shownSong?.onlineTrack ?? library.online.track {
+            Section(L("Streaming")) {
+                Button { Haptics.select(); library.downloadOnline(track) } label: { Label(library.isDownloaded(track) ? L("Canción descargada") : L("Descargar canción"), systemImage: "arrow.down.circle") }
+                    .disabled(library.isDownloaded(track))
+                if track.source == .youtube {
+                    Button { Haptics.select(); library.downloadVideo(track) } label: { Label(library.isVideoDownloaded(track) ? L("Vídeo descargado") : L("Descargar vídeo"), systemImage: "film") }
+                        .disabled(library.isVideoDownloaded(track))
+                }
+                Button { Haptics.select(); library.saveOnline(track, checkDuplicates: true) } label: { Label(L("Guardar en biblioteca"), systemImage: "plus.square.on.square") }
+            }
+        }
+        Button { Haptics.select(); withAnimation(motion) { library.replayHistoryAfterCurrent() } } label: { Label(L("Volver a reproducir lo escuchado"), systemImage: "arrow.counterclockwise") }
         if let song = shownSong, library.song(withID: song.id) != nil {
             Button(role: .destructive) { delete(song) } label: { Label(L("Eliminar"), systemImage: "trash") }
         }
@@ -5319,19 +5360,21 @@ struct PlayerView: View {
             Image(systemName: symbol).font(.body.weight(.semibold))
                 .foregroundStyle(on ? Color.black : Color.white)
                 .frame(maxWidth: .infinity).frame(height: 46)
-                .background(on ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 14))
+                .background(on ? accent : Color(white: 0.22), in: Capsule())
         }.accessibilityLabel(label)
     }
     /// b213: cuarta pastilla como en el video: clara, con dos círculos que se solapan. Vuelve a poner en cola todo lo escuchado desde ese punto.
     private var replayPill: some View {
-        Button { Haptics.select(); withAnimation(motion) { library.replayHistoryAfterCurrent() } } label: {
+        // b216: el último botón es el de Mix (iconos de dos círculos como en el vídeo); capsulas, no rectángulos.
+        let on = library.mixEnabled
+        return Button { Haptics.select(); library.mixEnabled.toggle() } label: {
             ZStack {
-                Circle().stroke(Color.black.opacity(0.45), lineWidth: 2).frame(width: 15, height: 15).offset(x: -5)
-                Circle().fill(Color.black.opacity(0.75)).frame(width: 15, height: 15).offset(x: 5)
+                Circle().stroke(on ? Color.black.opacity(0.45) : Color.white.opacity(0.7), lineWidth: 2).frame(width: 15, height: 15).offset(x: -5)
+                Circle().fill(on ? Color.black.opacity(0.75) : Color.white.opacity(0.9)).frame(width: 15, height: 15).offset(x: 5)
             }
             .frame(maxWidth: .infinity).frame(height: 46)
-            .background(Color(white: 0.82), in: RoundedRectangle(cornerRadius: 14))
-        }.accessibilityLabel("Volver a reproducir lo escuchado")
+            .background(on ? Color(white: 0.82) : Color(white: 0.22), in: Capsule())
+        }.accessibilityLabel(L("Mix"))
     }
     /// b209 (BUILD 11): pastillas como el video de referencia (aleatorio, repetir, ∞ reproducción automática y «volver a reproducir lo escuchado»),
     /// y se conservan Fundido y Mix de antes.
@@ -5443,6 +5486,16 @@ struct PlayerView: View {
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(L("Volver a ") + song.displayTitle)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            if library.song(withID: song.id) != nil {
+                                Button { library.playNext(song) } label: { Label("A Cola", systemImage: "text.line.first.and.arrowtriangle.forward") }.tint(accent)
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if library.song(withID: song.id) != nil {
+                                Button(role: .destructive) { withAnimation(motion) { library.removeFromHistory(song.id) } } label: { Label("Quitar", systemImage: "minus.circle") }
+                            }
+                        }
                     }
                 } header: {
                     HStack {
