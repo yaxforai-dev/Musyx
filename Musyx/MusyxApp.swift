@@ -60,6 +60,10 @@ struct MusixApp: App {
                 Task { await MusyxAccount.shared.refresh(); MandoService.shared.syncSession() }
                 ListeningStats.shared.attach(library)
                 library.restoreSession()
+                // b209 (BUILD 11): «Reanudar al abrir» (Ajustes > Reproducción): la última canción empieza a sonar sola.
+                if UserDefaults.standard.bool(forKey: "resumeOnOpen"), library.currentID != nil {
+                    Task { @MainActor in try? await Task.sleep(nanoseconds: 800_000_000); if !library.isPlaying { library.togglePlayback() } }
+                }
                 if ListenNudge.enabled, !ProcessInfo.processInfo.isiOSAppOnMac { ListenNudge.requestPermission() }
             }
                 .onOpenURL { url in

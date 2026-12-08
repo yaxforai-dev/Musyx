@@ -1141,6 +1141,11 @@ struct LyricsBody: View {
     private var reduceMotion: Bool { reduceMotionSystem || reduceMotionApp }
     @State private var follow = true
     @State private var lines: [LyricLine] = []
+    /// b209 (BUILD 11): tamaño de la letra (Ajustes > Aspecto): 0 pequeña, 1 normal, 2 grande.
+    @AppStorage("lyricsSize") private var lyricsSize = 1
+    private var sizeScale: CGFloat { lyricsSize == 0 ? 0.85 : (lyricsSize == 2 ? 1.2 : 1) }
+    /// b209 (BUILD 11): las líneas entran con un ligero ascenso escalonado y fundido cuando aparece la letra.
+    @State private var entered = false
     private var active: Int? { lines.last(where: { $0.time <= clock.elapsed })?.id }
     /// 4.0.0 build 3: la línea que suena nítida y el resto cada vez más difuminado según su distancia (como Apple Music).
     private func lyricBlur(_ id: Int) -> CGFloat {
@@ -1187,7 +1192,7 @@ struct LyricsBody: View {
             if lines.isEmpty {
                 // 3.0.0 Alpha 11.8: letra grande alineada a la IZQUIERDA, como en la referencia
                 // (antes centrada y redondeada).
-                ScrollView { Text(text).font(.system(size: 28, weight: .bold)).multilineTextAlignment(.leading).lineSpacing(10).frame(maxWidth: .infinity, alignment: .leading).padding(24) }
+                ScrollView { Text(text).font(.system(size: 28 * sizeScale, weight: .bold)).multilineTextAlignment(.leading).lineSpacing(10).frame(maxWidth: .infinity, alignment: .leading).padding(24) }
             } else {
                 VStack(spacing: 0) {
                     if !follow { Button("Seguir la canción") { follow = true }.padding(8) }
@@ -1227,10 +1232,13 @@ struct LyricsBody: View {
                                         // 4.0.0 build 4: al pasar una línea de «apagada» a «sonando» a «cantada» cambia la VISTA que la dibuja; con la
                                         // animación de abajo SwiftUI fundía la antigua con la nueva a la vez (la letra salía duplicada unos instantes).
                                         // Sin transición: el cambio de vista es instantáneo y solo se anima el escalado, el desenfoque y la subida.
-                                        .font(.system(size: 30, weight: .bold))
+                                        .font(.system(size: 30 * sizeScale, weight: .bold))
                                         .blur(radius: lyricBlur(line.id))
                                         .scaleEffect(line.id == active ? 1.05 : 0.94, anchor: .leading)
                                         .animation(reduceMotion ? nil : .smooth(duration: 0.6), value: active)
+                                        .opacity(entered ? 1 : 0)
+                                        .offset(y: entered ? 0 : 22)
+                                        .animation(reduceMotion ? nil : .smooth(duration: 0.75).delay(Double(min(abs(line.id - (active ?? 0)), 8)) * 0.06), value: entered)
                                         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).id(line.id)
                                         .contentShape(Rectangle())
                                         .onTapGesture { follow = true; onSeek?(line.time) }
@@ -1247,7 +1255,10 @@ struct LyricsBody: View {
                     }
                 }
             }
-        }.onAppear { lines = LRCParser.lines(text) }.onChange(of: text) { _, value in lines = LRCParser.lines(value) }
+        }.onAppear {
+            lines = LRCParser.lines(text)
+            if reduceMotion { entered = true } else { withAnimation { entered = true } }
+        }.onChange(of: text) { _, value in lines = LRCParser.lines(value) }
     }
 }
 
@@ -1415,8 +1426,11 @@ struct LyricsPane: View {
                     if value.instrumental { Text("Instrumental · Sin letra").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
                     else {
                         // 3.2.4: botón flotante discreto para elegir otra versión real de la letra.
-                        LyricsBody(text: value.text, words: value.words, clock: library.clock, playing: library.isPlaying, visible: visible, onSeek: { time in library.seek(to: time) }).id(song.id)
+                        LyricsBody(text: value.text, words: value.words, clock: library.clock, playing: library.isPlaying, visible: visible, onSeek: { time in library.seek(to: time) })
                             .overlay(alignment: .bottomTrailing) { sideButtons(song) }
+                            .id(song.id)
+                            // b209 (BUILD 11): al cambiar de canción la letra vieja se funde y la nueva entra con desenfoque suave.
+                            .transition(.opacity.combined(with: .modifier(active: LyricsBlurIn(radius: 14), identity: LyricsBlurIn(radius: 0))))
                     }
                 } else if store.loading.contains(song.id) {
                     ProgressView("Buscando letra…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1443,6 +1457,7 @@ struct LyricsPane: View {
                 Text("No hay ninguna canción reproduciéndose").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .animation(.easeInOut(duration: 0.5), value: library.currentSong?.id)
         .task(id: library.currentSong?.id) {
             if let song = library.currentSong {
                 searchTitle = song.displayTitle

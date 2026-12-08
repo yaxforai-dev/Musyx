@@ -1538,6 +1538,8 @@ struct VideoClipSurface: NSViewRepresentable {
 struct OnlineVideoOverlay: View {
     @ObservedObject var online: OnlinePlayback
     let side: CGFloat
+    /// b209 (BUILD 11): con la biblioteca, el vídeo ampliado lleva mini mando (-10 s, pausa, +10 s, barra).
+    var library: MusicLibrary? = nil
     @State private var showFull: Bool = false
     var body: some View {
         if online.isVideoPlayback, let player = online.presentationPlayer {
@@ -1556,7 +1558,7 @@ struct OnlineVideoOverlay: View {
                     .accessibilityLabel("Ampliar videoclip")
                 }
                 .fullScreenCover(isPresented: $showFull) {
-                    OnlineVideoFullScreen(player: player, isPresented: $showFull)
+                    OnlineVideoFullScreen(player: player, isPresented: $showFull, library: library)
                 }
         }
     }
@@ -1566,6 +1568,7 @@ struct OnlineVideoOverlay: View {
 struct OnlineVideoFullScreen: View {
     let player: AVPlayer
     @Binding var isPresented: Bool
+    var library: MusicLibrary? = nil
     @State private var landscape: Bool = false
     var body: some View {
         GeometryReader { geo in
@@ -1584,6 +1587,7 @@ struct OnlineVideoFullScreen: View {
                         fullButton("rotate.right", "Girar") { withAnimation(.easeInOut(duration: 0.3)) { landscape.toggle() } }
                     }
                     Spacer()
+                    if let library { VideoMiniControls(library: library, clock: library.clock) }
                 }
                 .padding(16)
             }
@@ -1912,6 +1916,7 @@ final class OnlinePlayback: ObservableObject {
     private var retriedOnce = false
     private var internalRetry = false
     func start(_ track: OnlineTrack, list: [OnlineTrack]) {
+        if NetworkPolicy.blocksData { status = L("Solo con Wi-Fi activado: conéctate a Wi-Fi para el streaming"); return }
         let attemptKey = track.source.rawValue + ":" + track.id
         if attemptKey != retriedKey || !internalRetry { retriedKey = attemptKey; retriedOnce = false }
         internalRetry = false
@@ -4288,6 +4293,33 @@ struct DownloadButton: View {
             }.buttonStyle(MusixPressStyle()).accessibilityLabel("Descargar")
         }
         }.animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.6), value: library.isDownloaded(track))
+    }
+}
+
+/// b209 (BUILD 11): descargar el VÍDEO de una pista de YouTube (junto al botón de descarga de audio de siempre).
+struct VideoDownloadButton: View {
+    @ObservedObject var library: MusicLibrary
+    let track: OnlineTrack
+    let accent: Color
+    var size: CGFloat = 36
+    var body: some View {
+        if track.source == .youtube {
+            let key = MusicLibrary.videoKey(track)
+            if library.isVideoDownloaded(track) {
+                Image(systemName: "film.fill").foregroundStyle(accent).frame(width: size, height: size).accessibilityLabel("Vídeo descargado")
+            } else if let value = library.videoDownloadProgress[key] {
+                Button { library.cancelVideoDownload(track) } label: {
+                    ZStack {
+                        if value < 0.01 { ProgressView().tint(accent) } else { ProgressView(value: value).progressViewStyle(.circular).tint(accent) }
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+                    }.frame(width: size, height: size)
+                }.buttonStyle(MusixPressStyle()).accessibilityLabel("Cancelar descarga del vídeo")
+            } else {
+                Button { library.downloadVideo(track) } label: {
+                    Image(systemName: "film").font(.title3).foregroundStyle(accent).frame(width: size, height: size)
+                }.buttonStyle(MusixPressStyle()).accessibilityLabel("Descargar vídeo")
+            }
+        }
     }
 }
 

@@ -3,6 +3,7 @@ import Combine
 import AVFoundation
 import os
 import AudioToolbox
+import Network
 #if canImport(UIKit)
 import UIKit
 #else
@@ -1595,6 +1596,20 @@ final class PlaybackClock: ObservableObject {
 }
 
 @MainActor
+/// 4.0.0 b209 (BUILD 11, Ajustes): «Solo con Wi-Fi» para streaming y descargas. Cuenta como «sin Wi-Fi» la red móvil
+/// y cualquier red de uso limitado (punto de acceso personal, modo de datos reducido).
+enum NetworkPolicy {
+    private static let monitor: NWPathMonitor = {
+        let m = NWPathMonitor(); m.start(queue: DispatchQueue(label: "musyx.networkpolicy")); return m
+    }()
+    static var wifiOnly: Bool { UserDefaults.standard.bool(forKey: "wifiOnly") }
+    static var onMeteredNetwork: Bool {
+        let path = monitor.currentPath
+        return path.usesInterfaceType(.cellular) || path.isExpensive
+    }
+    static var blocksData: Bool { wifiOnly && onMeteredNetwork }
+}
+
 final class MusicLibrary: ObservableObject {
     /// Set by the app on launch so Siri / Shortcuts intents can reach the running library.
     static weak var shared: MusicLibrary?
@@ -1607,6 +1622,82 @@ final class MusicLibrary: ObservableObject {
     /// 4.0.0 build 5: sesión guardada al salir (canción, segundo exacto y colas). Lo online se reanuda al pulsar play.
     var pendingResume: (track: OnlineTrack?, list: [OnlineTrack], elapsed: Double)?
     var sessionRestoring = false
+    /// b209: aviso cuando «Solo con Wi-Fi» impide una descarga.
+    @Published var networkNotice: String?
+    /// b209 (BUILD 11): descarga del VÍDEO de una pista de YouTube (además de la descarga de audio de siempre).
+    @Published private(set) var videoDownloadProgress: [String: Double] = [:]
+    @Published private(set) var videoDownloaded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "videoDownloaded") ?? [])
+    private var videoDownloadTasks: [String: Task<Void, Never>] = [:]
+    static func videoKey(_ track: OnlineTrack) -> String { downloadKey(track) + "#video" }
+    func isVideoDownloaded(_ track: OnlineTrack) -> Bool { videoDownloaded.contains(Self.videoKey(track)) }
+    func cancelVideoDownload(_ track: OnlineTrack) { videoDownloadTasks[Self.videoKey(track)]?.cancel() }
+    /// b209: baja el vídeo (con su audio) por la misma vía con la que ya se ve en el reproductor, lo guarda en la app como un vídeo propio
+    /// (audio + vídeo original, con botón Vídeo/Imagen) y pasa por el mismo importador que un MP4 de Archivos. Solo YouTube: Audius y los podcasts no tienen vídeo.
+    func downloadVideo(_ track: OnlineTrack) {
+        guard track.source == .youtube else { return }
+        let key = Self.videoKey(track)
+        guard videoDownloadTasks[key] == nil, !videoDownloaded.contains(key) else { return }
+        if NetworkPolicy.blocksData { networkNotice = L("Tienes activado «Solo con Wi-Fi» en Ajustes. Conéctate a una red Wi-Fi para descargar, o desactiva ese ajuste."); return }
+        videoDownloadProgress[key] = 0
+        videoDownloadTasks[key] = Task { [weak self] in await self?.runVideoDownload(track, key: key) }
+    }
+    private func runVideoDownload(_ track: OnlineTrack, key: String) async {
+        let safe = track.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(safe + ".mp4")
+        try? FileManager.default.removeItem(at: temp)
+        var failure: String?
+        do {
+            guard let plan = await VideoStreamResolver.plan(videoID: track.id) else {
+                throw NSError(domain: "Musix", code: 41, userInfo: [NSLocalizedDescriptionKey: L("No se encontró un vídeo descargable para esta pista.")])
+            }
+            let asset: AVAsset
+            switch plan {
+            case .direct(let direct): asset = AVURLAsset(url: direct)
+            case .merged(let videoPart, let audioPart):
+                guard let merged = await VideoStreamResolver.mergedAsset(video: videoPart, audio: audioPart) else {
+                    throw NSError(domain: "Musix", code: 42, userInfo: [NSLocalizedDescriptionKey: L("No se pudo preparar el vídeo para descargarlo.")])
+                }
+                asset = merged
+            }
+            try Task.checkCancellation()
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+                throw NSError(domain: "Musix", code: 43, userInfo: [NSLocalizedDescriptionKey: L("Este vídeo no se puede guardar.")])
+            }
+            exporter.outputURL = temp
+            exporter.outputFileType = .mp4
+            let watcher = Task { [weak self] in
+                while !Task.isCancelled {
+                    let value = Double(exporter.progress)
+                    await MainActor.run { self?.videoDownloadProgress[key] = value }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    exporter.exportAsynchronously { continuation.resume() }
+                }
+            } onCancel: { exporter.cancelExport() }
+            watcher.cancel()
+            try Task.checkCancellation()
+            guard exporter.status == .completed else {
+                throw exporter.error ?? NSError(domain: "Musix", code: 44, userInfo: [NSLocalizedDescriptionKey: L("La descarga del vídeo no se completó.")])
+            }
+            await importFiles([temp])
+            if let index = songs.lastIndex(where: { $0.isVideo == true && $0.title == track.title && $0.artist == "Archivo local" }) {
+                var updated = songs
+                updated[index].artist = track.artist
+                try? save(updated); songs = updated
+            }
+            videoDownloaded.insert(key)
+            UserDefaults.standard.set(Array(videoDownloaded), forKey: "videoDownloaded")
+            Haptics.success()
+        } catch is CancellationError {
+        } catch { failure = error.localizedDescription }
+        try? FileManager.default.removeItem(at: temp)
+        videoDownloadTasks[key] = nil
+        videoDownloadProgress[key] = nil
+        if let failure { networkNotice = L("No se pudo descargar el vídeo: ") + failure }
+    }
     var persistDebounce: Task<Void, Never>?
     /// b198: estaban en la extension de persistencia y Swift no permite propiedades almacenadas en extensions.
     var lastQuickID: UUID?
@@ -2074,6 +2165,19 @@ final class MusicLibrary: ObservableObject {
         }
         return ListeningStats.shared.weightedOrder(known).map { $0.id } + unknown.shuffled()
     }
+    /// b209 (BUILD 11): al importar un vídeo desde Archivos se guarda también el vídeo original (<id>.video.<ext>) junto al audio,
+    /// para poder elegir en el reproductor entre ver el vídeo o la carátula parada. Los vídeos importados ANTES de b209 solo tienen audio.
+    func videoFileURL(for song: Song) -> URL? {
+        guard song.isVideo == true, song.onlineTrack == nil else { return nil }
+        for ext in Self.videoExtensions.sorted() {
+            let url = directory.appendingPathComponent(song.id.uuidString + ".video." + ext)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        return nil
+    }
+    func removeVideoCopies(_ id: UUID) {
+        for ext in Self.videoExtensions { try? FileManager.default.removeItem(at: directory.appendingPathComponent(id.uuidString + ".video." + ext)) }
+    }
     func fileURL(for song: Song) -> URL? {
         song.onlineTrack == nil ? directory.appendingPathComponent(song.filename) : nil
     }
@@ -2461,6 +2565,7 @@ final class MusicLibrary: ObservableObject {
             // A failed commit never leaves unindexed copies behind.
             for (song, _) in pending {
                 try? FileManager.default.removeItem(at: directory.appendingPathComponent(song.filename))
+                removeVideoCopies(song.id)
                 if let cover = song.artworkFilename { try? FileManager.default.removeItem(at: directory.appendingPathComponent(cover)) }
             }
         }
@@ -2502,6 +2607,11 @@ final class MusicLibrary: ObservableObject {
                     return Double(audio.length) / audio.processingFormat.sampleRate
                 }.value
                 guard seconds > 0 else { throw NSError(domain: "Musix", code: 2, userInfo: [NSLocalizedDescriptionKey: L("Archivo vacío.")]) }
+                // b209 (BUILD 11): se conserva el vídeo original para poder verlo en el reproductor.
+                if isVideo {
+                    let videoCopy = directory.appendingPathComponent(id.uuidString + ".video." + ext)
+                    try? await Task.detached(priority: .utility) { try FileManager.default.copyItem(at: url, to: videoCopy) }.value
+                }
                 var info = await Self.readMetadata(url, id: id, directory: directory)
                 // A video file has no cover art of its own: use a frame from the video, so the song still gets a cover.
                 if isVideo && info.cover == nil, let frame = await Self.videoFrameCover(url, id: id, directory: directory) { info.cover = frame.name; info.image = frame.image }
@@ -2519,6 +2629,7 @@ final class MusicLibrary: ObservableObject {
                     if !accepted {
                         progress.skipped += 1
                         try? FileManager.default.removeItem(at: destination)
+                        removeVideoCopies(id)
                         if let cover = info.cover { try? FileManager.default.removeItem(at: directory.appendingPathComponent(cover)) }
                         continue
                     }
@@ -2989,7 +3100,7 @@ final class MusicLibrary: ObservableObject {
         if currentID == song.id || incoming.flatMap({ lanes[$0].songID }) == song.id { online.stop(); savedOnlineID = nil; stopAll() }
         songs = updated; artwork.removeValue(forKey: song.id); queueIDs.removeAll { $0 == song.id }; userQueue.removeAll { $0 == song.id }
         shuffledUpcoming.removeAll { $0 == song.id }; prepareShuffleCycleIfNeeded()
-        if song.onlineTrack == nil { try? FileManager.default.removeItem(at: directory.appendingPathComponent(song.filename)) }
+        if song.onlineTrack == nil { try? FileManager.default.removeItem(at: directory.appendingPathComponent(song.filename)); removeVideoCopies(song.id) }
         if let name = song.artworkFilename { try? FileManager.default.removeItem(at: directory.appendingPathComponent(name)) }
     }
 
@@ -3439,6 +3550,7 @@ final class MusicLibrary: ObservableObject {
     private func beginDownload(_ original: OnlineTrack) {
         let key = Self.downloadKey(original)
         guard downloadTasks[key] == nil else { return }
+        if NetworkPolicy.blocksData { networkNotice = L("Tienes activado «Solo con Wi-Fi» en Ajustes. Conéctate a una red Wi-Fi para descargar, o desactiva ese ajuste."); return }
         var track = original
         if track.source == .audius && track.streamURL == nil { track.streamURL = URL(string: "https://api.audius.co/v1/tracks/" + track.id + "/stream?app_name=Musix") }
         downloadProgress[key] = 0
@@ -4223,8 +4335,31 @@ final class MusicLibrary: ObservableObject {
                 if let currentID { history.append(currentID) }
                 if played.contains(song.id) && repeatMode == .all { played = [] }
                 playFromStart(song)
+            } else if UserDefaults.standard.bool(forKey: "autoplaySimilar"), let similar = similarSongForAutoplay() {
+                // b209: reproducción automática (∞): al acabar la cola sigue con algo parecido.
+                if let currentID { history.append(currentID) }
+                playFromStart(similar)
             } else { pause(); seek(to: 0) }
         }
+    }
+    /// b209 (BUILD 11): canción parecida para la reproducción automática: mismo artista, si no mismo álbum, si no otra de la biblioteca; sin repetir las recientes.
+    private func similarSongForAutoplay() -> Song? {
+        guard let current = currentSong else { return nil }
+        let recent = Set(history.suffix(25)).union([current.id])
+        let pool = songs.filter { !recent.contains($0.id) && $0.onlineTrack == nil }
+        let sameArtist = pool.filter { $0.displayArtist == current.displayArtist }
+        if let pick = sameArtist.randomElement() { return pick }
+        if let album = current.album, !album.isEmpty, let pick = pool.filter({ $0.album == album }).randomElement() { return pick }
+        return pool.randomElement()
+    }
+    /// b209 (BUILD 11): cuarta pastilla de la cola: vuelve a poner en cola, tras la canción actual, todo lo que escuchaste hasta ahora (en el orden en que sonó).
+    func replayHistoryAfterCurrent() {
+        let ids: [UUID] = queueHistory.reversed().filter { song(withID: $0.id) != nil }.map(\.id)
+        guard !ids.isEmpty else { return }
+        if queueIDs.isEmpty { queueIDs = songs.map(\.id) }
+        let rest = userQueue.filter { !ids.contains($0) }
+        userQueue = ids.filter { $0 != currentID } + rest
+        Haptics.success()
     }
     /// Fix 9 (la causa real de "el widget no saca la carátula"): la actividad se publica al cambiar de
     /// canción, pero la carátula llega casi siempre DESPUÉS (la del streaming baja por red, las locales

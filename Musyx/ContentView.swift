@@ -450,7 +450,8 @@ struct ContentView: View {
     /// 4.0.0 b181 (BUILD 7): Ajustes > Accesibilidad — reduce movimiento dentro de la app.
     /// Se suma al de iOS: con cualquiera de los dos activos la app evita las animaciones grandes.
     @AppStorage("access.reduceMotion") private var appReduceMotion = false
-    @State private var selectedTab = "inicio"
+    /// b209 (BUILD 11): pestaña de inicio elegida en Ajustes > Aspecto.
+    @State private var selectedTab = UserDefaults.standard.string(forKey: "startTab") ?? "inicio"
     @State private var account = false
     @State private var navigationRevision: [String: Int] = [:]
     @State private var buscarFocusTrigger = 0
@@ -2391,6 +2392,7 @@ struct ContentView: View {
         // 4.0.0 beta 4 rehecho (punto 11): aviso antes de que una canción nueva borre la cola de
         // «A continuación». Tres opciones: Reproducir (la sustituye), Añadir a la cola (la conserva)
         // o Cancelar. La canción se captura al presentar, como en «Canción duplicada».
+            .alert(L("Solo con Wi-Fi"), isPresented: Binding(get: { library.networkNotice != nil }, set: { if !$0 { library.networkNotice = nil } })) { Button("Vale") { library.networkNotice = nil } } message: { Text(library.networkNotice ?? "") }
             .alert(L("¿Sustituir la cola?"), isPresented: Binding(get: { library.pendingQueueWipe != nil }, set: { if !$0 { library.pendingQueueWipe = nil } })) {
             if let request = library.pendingQueueWipe {
                 // b159: «Reproducir» SUSTITUYE la cola (en rojo, como acción destructiva) tanto en streaming como en canciones locales.
@@ -4614,6 +4616,9 @@ struct PlayerView: View {
     @AppStorage("carMode") private var carMode = false
     /// b199 (BUILD 9, punto 3): letra sobre la carátula a pantalla completa (Ajustes > Reproductor).
     @AppStorage("coverLyrics") private var coverLyrics = true
+    /// b209 (BUILD 11): Ajustes > Reproducción.
+    @AppStorage("keepAwake") private var keepAwake = false
+    @AppStorage("autoplaySimilar") private var autoplaySimilar = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotionSystem
     @Environment(\.appReduceMotion) private var reduceMotionApp
@@ -4765,13 +4770,17 @@ struct PlayerView: View {
                             .matchedGeometryEffect(id: "playerCover", in: coverNS)
                             // 4.0.0 beta 4 rehecho (punto 4): si lo que suena es un videoclip de
                             // streaming, el VÍDEO se ve en el hueco de la carátula (mismo AVPlayer).
-                            .overlay { if !showLyrics && !showQueue { OnlineVideoOverlay(online: library.online, side: coverSide(geo)) } }
+                            // b209 (BUILD 11): vídeo propio importado desde Archivos: elegir ver el vídeo o la carátula parada.
+                            .overlay { if visible && !showLyrics && !showQueue { LocalVideoCover(library: library, side: coverSide(geo)) } }
+                            .overlay { if !showLyrics && !showQueue { OnlineVideoOverlay(online: library.online, side: coverSide(geo), library: library) } }
                             .overlay { if !showLyrics && !showQueue && !library.onlineStatus.isEmpty { ProgressView().controlSize(.large).tint(.white) } }
                             // b156 (BUILD 4, punto 1): elegir vídeo o imagen en pistas de YouTube (canciones y videoclips).
                             .overlay(alignment: .topTrailing) { if !showLyrics && !showQueue { OnlineVisualMenu(online: library.online).padding(8) } }
                             .scaleEffect(showLyrics || showQueue || library.isPlaying || reduceMotion ? 1 : 0.9)
                             .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.58), value: library.isPlaying)
                             .shadow(color: .white.opacity(0.04), radius: 20, y: 8)
+                            // b209 (BUILD 11, fallo suyo): con el vídeo puesto, la carátula NO se ve debajo ni arriba/abajo del vídeo.
+                            .modifier(HideCoverForVideo(online: library.online, active: !showLyrics && !showQueue))
                             .padding(.top, 4)
                             .contentShape(Rectangle()).onTapGesture { withAnimation(reduceMotion ? nil : Self.coverCornerAnim) { if showQueue { showQueue = false } else { showLyrics.toggle() } } }
                             .accessibilityAddTraits(.isButton).accessibilityLabel(showQueue ? "Ocultar cola" : (showLyrics ? "Ocultar letras" : "Mostrar letras"))
@@ -4802,7 +4811,7 @@ struct PlayerView: View {
                     }
                     if showQueue && !radioMode {
                         VStack(spacing: expanded ? 16 : 12) {
-                            queueModePills
+                            // b209: las pastillas ahora van DENTRO de la lista (un solo scroll, como el video de referencia).
                             // The real list fades in with the rest (same fade as Letras). Only its first rows are built at opening;
                             // the whole list is built after the animation (queueMounted), so the opening has less to lay out.
                             queueList.listStyle(.plain).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4817,7 +4826,8 @@ struct PlayerView: View {
                             // «Buscando letra…» (ligero). Ahora la letra se monta cuando la caratula ya llego a la esquina (0,3 s).
                             if lyricsMounted {
                                 LyricsPane(library: library, visible: visible, onEdit: { lyricsEditorSong = library.currentSong })
-                                    .transition(.opacity.animation(.easeInOut(duration: 0.25)))
+                                    // b209 (BUILD 11): la letra aparece desde el desenfoque (video de referencia), tras ~0,5 s de hueco vacio.
+                                    .transition(.opacity.combined(with: .modifier(active: LyricsBlurIn(radius: 16), identity: LyricsBlurIn(radius: 0))).animation(.easeOut(duration: 0.7)))
                             }
                         }
                             .simultaneousGesture(DragGesture(minimumDistance: 6).onChanged { _ in wakeLyricsPlayer() })
@@ -5004,6 +5014,9 @@ struct PlayerView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 46, height: 46)
                                 .background(showQueue ? Color(white: 0.22) : Color.clear, in: Circle())
+                                .overlay(alignment: .topTrailing) {
+                                    if library.shuffle { Image(systemName: "shuffle").font(.system(size: 9, weight: .bold)).foregroundStyle(.black).padding(4).background(accent, in: Circle()) }
+                                }
                                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                         }.accessibilityLabel("Mostrar cola")
                         }
@@ -5028,6 +5041,7 @@ struct PlayerView: View {
                     if !radioMode, let onlineTrack = library.currentSong?.onlineTrack, library.online.isActive {
                         HStack(spacing: 14) {
                             DownloadButton(library: library, track: onlineTrack, accent: accent, size: 36)
+                            VideoDownloadButton(library: library, track: onlineTrack, accent: accent, size: 36)
                             if !library.songs.contains(where: { $0.onlineTrack?.id == onlineTrack.id && $0.onlineTrack?.source == onlineTrack.source }) {
                                 Button { Haptics.success(); library.saveOnline(onlineTrack) } label: { Label("Guardar", systemImage: "plus") }.font(.footnote)
                             }
@@ -5118,8 +5132,8 @@ struct PlayerView: View {
             if open {
                 wakeLyricsPlayer()
                 Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: reduceMotion ? 0 : 300_000_000)
-                    if showLyrics { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { lyricsMounted = true } }
+                    try? await Task.sleep(nanoseconds: reduceMotion ? 0 : 500_000_000)
+                    if showLyrics { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.7)) { lyricsMounted = true } }
                 }
             } else { lyricsIdleTask?.cancel(); lyricsIdle = false; lyricsMounted = false }
         }
@@ -5152,6 +5166,7 @@ struct PlayerView: View {
             }
         }
         .onAppear { Diagnostics.log("PLAYER aparece"); library.refreshRoute() }
+        .modifier(KeepAwakeModifier(active: keepAwake && visible && library.isPlaying))
         // 3.0.3 Beta 2: con el panel aparcado el estado ya no se reinicia solo al cerrar; al
         // reabrir se restaura el mismo estado inicial de antes (caratula, sin cola ni letras).
         .onChange(of: visible) { _, isVisible in
@@ -5265,33 +5280,25 @@ struct PlayerView: View {
     private var sleepActive: Bool { library.sleepEndsAt != nil || library.sleepAfterSong || library.ambientEndsAt != nil }
     /// 3.0.0 Alpha 11.4: cabecera compacta del reproductor con la cola abierta (carátula pequeña, título,
     /// estrella y «...»), como en la captura de la app de referencia.
+    private func queuePill(_ symbol: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button { Haptics.select(); action() } label: {
+            Image(systemName: symbol).font(.body.weight(.semibold))
+                .foregroundStyle(on ? Color.black : Color.white)
+                .frame(maxWidth: .infinity).frame(height: 46)
+                .background(on ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 14))
+        }.accessibilityLabel(label)
+    }
+    /// b209 (BUILD 11): pastillas como el video de referencia (aleatorio, repetir, ∞ reproducción automática y «volver a reproducir lo escuchado»),
+    /// y se conservan Fundido y Mix de antes.
     private var queueModePills: some View {
-        HStack(spacing: 12) {
-            Button { Haptics.select(); library.shuffle.toggle() } label: {
-                Image(systemName: "shuffle").font(.title3)
-                    .foregroundStyle(library.shuffle ? Color.black : Color.white)
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .background(library.shuffle ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 16))
-            }.accessibilityLabel("Aleatorio")
-            Button { Haptics.select(); library.cycleRepeat() } label: {
-                Image(systemName: library.repeatMode == .one ? "repeat.1" : "repeat").font(.title3)
-                    .foregroundStyle(library.repeatMode != .off ? Color.black : Color.white)
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .background(library.repeatMode != .off ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 16))
-            }.accessibilityLabel("Repetir")
-            Button { Haptics.select(); library.crossfadeEnabled.toggle() } label: {
-                Image(systemName: "arrow.triangle.swap").font(.title3)
-                    .foregroundStyle(library.crossfadeEnabled ? Color.black : Color.white)
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .background(library.crossfadeEnabled ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 16))
-            }.accessibilityLabel("Fundido")
-            Button { Haptics.select(); library.mixEnabled.toggle() } label: {
-                Image(systemName: "arrow.triangle.merge").font(.title3)
-                    .foregroundStyle(library.mixEnabled ? Color.black : Color.white)
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .background(library.mixEnabled ? accent : Color(white: 0.22), in: RoundedRectangle(cornerRadius: 16))
-            }.accessibilityLabel("Mix")
-        }.padding(.horizontal, 6).buttonStyle(.plain)
+        HStack(spacing: 8) {
+            queuePill("shuffle", on: library.shuffle, label: "Aleatorio") { library.shuffle.toggle() }
+            queuePill(library.repeatMode == .one ? "repeat.1" : "repeat", on: library.repeatMode != .off, label: "Repetir") { library.cycleRepeat() }
+            queuePill("infinity", on: autoplaySimilar, label: "Reproducción automática") { autoplaySimilar.toggle() }
+            queuePill("arrow.counterclockwise", on: false, label: "Volver a reproducir lo escuchado") { withAnimation(motion) { library.replayHistoryAfterCurrent() } }
+            queuePill("arrow.triangle.swap", on: library.crossfadeEnabled, label: "Fundido") { library.crossfadeEnabled.toggle() }
+            queuePill("arrow.triangle.merge", on: library.mixEnabled, label: "Mix") { library.mixEnabled.toggle() }
+        }.padding(.horizontal, 0).buttonStyle(.plain)
     }
     /// b201 (BUILD 9, feedback suyo): «Exportar» salió del menú «...» (shareCurrent ya no se usa);
     /// compartir es ahora la tarjeta de lo que suena.
@@ -5404,6 +5411,15 @@ struct PlayerView: View {
                     }
                 }
             }
+            // b209 (BUILD 11): un solo scroll como en el video: Historial, la canción actual como cabecera y las pastillas, y «A continuación».
+            Section {
+                if !history.isEmpty, let current = shownSong {
+                    queueCurrentRow(current)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 4, trailing: 16))
+                }
+                queueModePills.id("queueNow")
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 10, trailing: 10))
+            }
             if !library.forwardSongs.isEmpty {
                 // 3.4.8: lo que quedó delante al ir hacia atrás: «siguiente» vuelve a reproducirlo (antes no se veía en ninguna lista).
                 Section {
@@ -5430,7 +5446,6 @@ struct PlayerView: View {
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .id("queueNow")
                 .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
                 if userSongs.isEmpty {
                     Text("Aquí van las canciones que tú pongas a continuación («Reproducir a continuación» o «Añadir a la cola»). Suenan antes que tu lista y no cambian su orden.")
@@ -5462,7 +5477,7 @@ struct PlayerView: View {
             }
             Section {
                 if listSongs.isEmpty {
-                    Text(L(library.repeatMode == .off ? "No hay más canciones en tu lista. Añade con «Reproducir a continuación» o «Añadir a la cola»." : "La lista se repite al terminar."))
+                    Text(L(library.repeatMode != .off ? "La lista se repite al terminar." : (autoplaySimilar ? "No hay canciones en la cola." : "Para que siga sonando la música, activa la ∞ reproducción automática.")))
                         .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 4)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden).listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                 }
@@ -5560,6 +5575,230 @@ struct NowPlayingShareCard: View {
         .dynamicTypeSize(.large)
     }
 }
+/// b209 (BUILD 11): tamaño y borrado de la caché (miniaturas, temporales). No toca datos del usuario.
+enum MusyxCache {
+    static var folders: [URL] { [FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0], FileManager.default.temporaryDirectory] }
+    static func bytes() -> Int64 {
+        var total: Int64 = 0
+        for folder in folders {
+            guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]) else { continue }
+            for case let url as URL in walker {
+                let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey])
+                if values?.isRegularFile == true { total += Int64(values?.totalFileAllocatedSize ?? 0) }
+            }
+        }
+        return total
+    }
+    static func clear() {
+        for folder in folders {
+            for item in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: item) }
+        }
+        URLCache.shared.removeAllCachedResponses()
+    }
+}
+/// b209 (BUILD 11): para un vídeo propio (importado desde Archivos), el vídeo se ve sobre la carátula con un botón para elegir
+/// «Vídeo» o «Imagen» (carátula parada). El vídeo va SIN sonido; el audio sigue siendo el del reproductor y el vídeo se sincroniza con él.
+/// b209 (BUILD 11): mientras suena un videoclip en el hueco de la carátula, la carátula se oculta del todo (el vídeo la sustituye).
+struct HideCoverForVideo: ViewModifier {
+    @ObservedObject var online: OnlinePlayback
+    var active: Bool
+    func body(content: Content) -> some View {
+        content.opacity(active && online.isVideoPlayback ? 0 : 1).animation(.easeInOut(duration: 0.2), value: online.isVideoPlayback)
+    }
+}
+struct MiniVideoThumb: View {
+    @ObservedObject var library: MusicLibrary
+    @ObservedObject var online: OnlinePlayback
+    let size: CGFloat
+    @AppStorage("localVideoMode") private var mode = "video"
+    @State private var videoURL: URL?
+    var body: some View {
+        #if os(iOS)
+        Group {
+            if online.isVideoPlayback, let player = online.presentationPlayer {
+                VideoClipSurface(player: player).frame(width: size, height: size).background(Color.black).clipShape(RoundedRectangle(cornerRadius: 8))
+            } else if mode == "video", let url = videoURL {
+                LocalVideoPlayer(url: url, clock: library.clock, playing: library.isPlaying, width: size, height: size, shadow: false)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .task(id: library.currentSong?.id) { videoURL = library.currentSong.flatMap { library.videoFileURL(for: $0) } }
+        #else
+        EmptyView()
+        #endif
+    }
+}
+struct LocalVideoCover: View {
+    @ObservedObject var library: MusicLibrary
+    let side: CGFloat
+    @AppStorage("localVideoMode") private var mode = "video"
+    @State private var videoURL: URL?
+    @State private var showFull = false
+    var body: some View {
+        #if os(iOS)
+        Group {
+            if let url = videoURL {
+                ZStack {
+                    if mode == "video" { LocalVideoPlayer(url: url, clock: library.clock, playing: library.isPlaying, width: side, height: side).transition(.opacity) }
+                    VStack { HStack { Spacer(); menu }; Spacer(); if mode == "video" { HStack { Spacer(); expandButton } } }.padding(8)
+                }
+                .fullScreenCover(isPresented: $showFull) { LocalVideoFullScreen(url: url, library: library, isPresented: $showFull) }
+                .frame(width: side, height: side)
+                .animation(.easeInOut(duration: 0.3), value: mode)
+            }
+        }
+        .task(id: library.currentSong?.id) {
+            videoURL = library.currentSong.flatMap { library.videoFileURL(for: $0) }
+        }
+        #else
+        EmptyView()
+        #endif
+    }
+    private var expandButton: some View {
+        Button { showFull = true } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                .padding(8).background(.black.opacity(0.55), in: Circle())
+        }.buttonStyle(.plain).accessibilityLabel(L("Ampliar vídeo"))
+    }
+    private var menu: some View {
+        Menu {
+            Button { mode = "video" } label: { Label(L("Vídeo"), systemImage: mode == "video" ? "checkmark" : "play.rectangle") }
+            Button { mode = "image" } label: { Label(L("Imagen"), systemImage: mode == "image" ? "checkmark" : "photo") }
+        } label: {
+            Image(systemName: mode == "video" ? "play.rectangle.fill" : "photo.fill")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 34, height: 34).background(Color.black.opacity(0.45), in: Circle())
+        }.accessibilityLabel(L("Vídeo o imagen"))
+    }
+}
+#if os(iOS)
+private final class LocalVideoLayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+struct LocalVideoPlayer: View {
+    let url: URL
+    @ObservedObject var clock: PlaybackClock
+    let playing: Bool
+    let width: CGFloat
+    let height: CGFloat
+    var shadow: Bool = true
+    var body: some View {
+        LocalVideoSurface(url: url, target: clock.live(at: Date(), playing: playing), playing: playing)
+            .frame(width: width, height: height)
+            .background(Color.black)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .shadow(color: .black.opacity(shadow ? 0.5 : 0), radius: shadow ? 16 : 0, y: shadow ? 8 : 0)
+    }
+}
+private struct LocalVideoSurface: UIViewRepresentable {
+    let url: URL
+    let target: Double
+    let playing: Bool
+    final class Coordinator { var player: AVPlayer? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIView {
+        let view = LocalVideoLayerView()
+        let player = AVPlayer(url: url)
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        context.coordinator.player = player
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if playing { player.play() }
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        guard let player = context.coordinator.player else { return }
+        let current = player.currentTime().seconds
+        if !current.isFinite || abs(current - target) > 0.6 {
+            player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        if playing { if player.rate == 0 { player.play() } } else if player.rate != 0 { player.pause() }
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) { coordinator.player?.pause(); coordinator.player = nil }
+}
+/// b209 (BUILD 11): vídeo propio ampliado a pantalla completa, con girar y el mini mando.
+struct LocalVideoFullScreen: View {
+    let url: URL
+    @ObservedObject var library: MusicLibrary
+    @Binding var isPresented: Bool
+    @State private var landscape = false
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+                let w: CGFloat = landscape ? geo.size.height : geo.size.width
+                let h: CGFloat = landscape ? geo.size.width : geo.size.height
+                LocalVideoPlayer(url: url, clock: library.clock, playing: library.isPlaying, width: w, height: h)
+                    .rotationEffect(.degrees(landscape ? 90 : 0))
+                    .frame(width: geo.size.width, height: geo.size.height)
+                VStack {
+                    HStack {
+                        fullButton("xmark", "Cerrar") { isPresented = false }
+                        Spacer()
+                        fullButton("rotate.right", "Girar") { withAnimation(.easeInOut(duration: 0.3)) { landscape.toggle() } }
+                    }
+                    Spacer()
+                    VideoMiniControls(library: library, clock: library.clock)
+                }.padding(16)
+            }
+        }.background(Color.black.ignoresSafeArea())
+    }
+    private func fullButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
+                .padding(11).background(.black.opacity(0.55), in: Circle())
+        }.buttonStyle(.plain).accessibilityLabel(label)
+    }
+}
+#endif
+/// b209 (BUILD 11): mini mando del vídeo ampliado (offline y online): -10 s, pausa/play, +10 s y barra con tiempos.
+struct VideoMiniControls: View {
+    @ObservedObject var library: MusicLibrary
+    @ObservedObject var clock: PlaybackClock
+    @State private var scrub = 0.0
+    @State private var editing = false
+    private func fmt(_ v: Double) -> String { let s = Int(max(0, v.isFinite ? v : 0)); return String(format: "%d:%02d", s / 60, s % 60) }
+    var body: some View {
+        VStack(spacing: 6) {
+            Slider(value: Binding(get: { editing ? scrub : clock.elapsed }, set: { scrub = $0 }), in: 0...max(0.01, clock.duration)) { active in
+                if active { scrub = clock.elapsed; editing = true } else { library.seek(to: scrub); editing = false }
+            }.tint(.white)
+            HStack {
+                Text(fmt(editing ? scrub : clock.elapsed))
+                Spacer()
+                Text("-" + fmt(max(0, clock.duration - (editing ? scrub : clock.elapsed))))
+            }.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 44) {
+                Button { Haptics.tap(); library.seek(to: max(0, clock.elapsed - 10)) } label: { Image(systemName: "gobackward.10").font(.system(size: 28)) }
+                    .accessibilityLabel(L("Atrás 10 segundos"))
+                Button { Haptics.tap(); library.togglePlayback() } label: { Image(systemName: library.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 38)) }
+                    .accessibilityLabel(library.isPlaying ? L("Pausar") : L("Reproducir"))
+                Button { Haptics.tap(); library.seek(to: min(max(0.01, clock.duration), clock.elapsed + 10)) } label: { Image(systemName: "goforward.10").font(.system(size: 28)) }
+                    .accessibilityLabel(L("Adelante 10 segundos"))
+            }.foregroundStyle(.white).buttonStyle(.plain)
+        }
+        .padding(14).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+/// b209 (BUILD 11): desenfoque de entrada/salida de la letra (transición).
+struct LyricsBlurIn: ViewModifier {
+    var radius: CGFloat
+    func body(content: Content) -> some View { content.blur(radius: radius) }
+}
+/// b209 (BUILD 11): «Pantalla siempre encendida» mientras el reproductor abierto suena.
+struct KeepAwakeModifier: ViewModifier {
+    var active: Bool
+    func body(content: Content) -> some View {
+        content.onChange(of: active) { _, on in
+            #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = on
+            #endif
+        }
+    }
+}
 struct SettingsView: View {
     @ObservedObject var library: MusicLibrary
     let accent: Color
@@ -5583,27 +5822,69 @@ struct SettingsView: View {
     @State private var pickingFolder = false
     @State private var folderError: String?
     var body: some View {
-        List {
+        settingsPage("Ajustes") {
             seccionesNavSection
+            categoriasSection
+            informacionSection
+        }
+        .onChange(of: nudgeEnabled) { _, on in if on { ListenNudge.requestPermission() } }
+        .onChange(of: liveActivityOn) { _, on in if !on { NowPlayingActivity.endLiveActivitiesOnly() } }
+    }
+
+    // 4.0.0 b209 (BUILD 11): Ajustes remodelado. La raiz lista 5 categorias; cada una abre su pagina con las
+    // secciones de siempre (nada se quita) mas las funciones nuevas. Cada pagina sigue partida en propiedades
+    // con tipo explicito por el limite de type-check (b180).
+    @AppStorage("keepAwake") private var keepAwake = false
+    @AppStorage("wifiOnly") private var wifiOnly = false
+    @AppStorage("startTab") private var startTab = "inicio"
+    @AppStorage("resumeOnOpen") private var resumeOnOpen = false
+    @AppStorage("lyricsSize") private var lyricsSize = 1
+    @AppStorage("autoplaySimilar") private var autoplaySimilar = false
+    @AppStorage("remainingTime") private var remainingTime = true
+    @State private var cacheBytes: Int64 = 0
+    @State private var confirmClearCache = false
+
+    private func settingsPage<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        List { content() }
+            .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(night).navigationTitle(title).tint(accent)
+    }
+    private func categoryLink<Dest: View>(_ title: String, _ subtitle: String, _ symbol: String, @ViewBuilder _ dest: @escaping () -> Dest) -> some View {
+        NavigationLink { dest().miniPlayerInset() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.title3).foregroundStyle(accent).frame(width: 36, height: 36)
+                    .background(Color(white: 0.18), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L(title)).font(.body.weight(.semibold))
+                    Text(L(subtitle)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }.padding(.vertical, 3)
+        }.listRowBackground(Color(white: 0.11))
+    }
+    private var categoriasSection: some View {
+        Section(L("Ajustes")) {
+            categoryLink("Reproducción", "Audio, Mix, ecualizador, reproductor, modo coche", "play.circle.fill") { paginaReproduccion }
+            categoryLink("Biblioteca y descargas", "Descargas, letras, modelos, Solo con Wi-Fi, caché", "square.and.arrow.down.fill") { paginaBiblioteca }
+            categoryLink("Yax IA y estadísticas", "Yax IA, estadísticas, recordatorios", "sparkles") { paginaYax }
+            categoryLink("Aspecto y accesibilidad", "Icono, pestaña de inicio, tamaño de letra, movimiento", "paintpalette.fill") { paginaAspecto }
+            categoryLink("Avanzado", "Diagnóstico y caché", "wrench.and.screwdriver.fill") { paginaAvanzado }
+        }
+    }
+    private var paginaReproduccion: some View {
+        settingsPage("Reproducción") {
+            audioSection
+            reproductorSection
+            reproduccionNuevaSection
+            cocheSection
+        }
+    }
+    private var paginaBiblioteca: some View {
+        settingsPage("Biblioteca y descargas") {
+            descargasSection
+            redSection
             importarSection
-            #if os(iOS)
-            iconoSection
-            #endif
             LyricsDownloadSection(songs: library.songs)
             KrokoModelSection()
-            descargasSection
-            yaxSection
-            audioSection
-            estadisticasSection
-            recordatoriosSection
-            cocheSection
-            reproductorSection
-            accesibilidadSection
-            vibracionSection
-            diagnosticoSection
-            informacionSection
-        }.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(night).navigationTitle("Ajustes").tint(accent)
-            .sheet(item: $diagShare) { ActivityView(items: $0.items) }
+        }
             .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
                 switch result {
                 case .success(let url):
@@ -5618,8 +5899,87 @@ struct SettingsView: View {
                 }
             }
             .alert("No se pudo usar esa carpeta", isPresented: Binding(get: { folderError != nil }, set: { if !$0 { folderError = nil } })) { Button("Vale") { folderError = nil } } message: { Text(folderError ?? "") }
-        .onChange(of: nudgeEnabled) { _, on in if on { ListenNudge.requestPermission() } }
-        .onChange(of: liveActivityOn) { _, on in if !on { NowPlayingActivity.endLiveActivitiesOnly() } }
+    }
+    private var paginaYax: some View {
+        settingsPage("Yax IA y estadísticas") {
+            yaxSection
+            estadisticasSection
+            recordatoriosSection
+        }
+    }
+    private var paginaAspecto: some View {
+        settingsPage("Aspecto y accesibilidad") {
+            #if os(iOS)
+            iconoSection
+            #endif
+            aspectoNuevaSection
+            accesibilidadSection
+            vibracionSection
+        }
+    }
+    private var paginaAvanzado: some View {
+        settingsPage("Avanzado") {
+            cacheSection
+            diagnosticoSection
+        }
+        .sheet(item: $diagShare) { ActivityView(items: $0.items) }
+        .onAppear { refreshCacheSize() }
+        .alert(L("¿Borrar la caché?"), isPresented: $confirmClearCache) {
+            Button(L("Borrar"), role: .destructive) { MusyxCache.clear(); refreshCacheSize() }
+            Button(L("Cancelar"), role: .cancel) {}
+        } message: { Text(L("Se liberan ") + ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file) + ".") }
+    }
+    private var reproduccionNuevaSection: some View {
+        Section(L("Más opciones de reproducción")) {
+            #if os(iOS)
+            Toggle(L("Pantalla siempre encendida"), isOn: $keepAwake).listRowBackground(Color(white: 0.11))
+            #endif
+            Toggle(L("Reanudar al abrir"), isOn: $resumeOnOpen).listRowBackground(Color(white: 0.11))
+            Toggle(L("Reproducción automática (∞)"), isOn: $autoplaySimilar).listRowBackground(Color(white: 0.11))
+            Toggle(L("Tiempo restante en la barra"), isOn: $remainingTime).listRowBackground(Color(white: 0.11))
+            Text(L("Pantalla siempre encendida: la pantalla no se apaga mientras el reproductor abierto está sonando. Reanudar al abrir: al abrir la app, la última canción empieza a sonar sola donde la dejaste. Reproducción automática: al acabar la cola sigue con canciones parecidas (mismo artista o álbum). Tiempo restante: la barra muestra lo que queda (-2:31) en vez de la duración total."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var redSection: some View {
+        Section(L("Red")) {
+            Toggle(L("Solo con Wi-Fi"), isOn: $wifiOnly).listRowBackground(Color(white: 0.11))
+            Text(L("Con datos móviles (o un punto de acceso personal) no se reproduce streaming ni se descargan canciones. La música que ya tienes en el dispositivo suena siempre."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var aspectoNuevaSection: some View {
+        Section(L("Pantalla")) {
+            Picker(L("Pestaña de inicio"), selection: $startTab) {
+                ForEach(MainTab.allCases) { tab in Text(tab.title).tag(tab.rawValue) }
+            }.listRowBackground(Color(white: 0.11))
+            Picker(L("Tamaño de la letra"), selection: $lyricsSize) {
+                Text(L("Pequeña")).tag(0)
+                Text(L("Normal")).tag(1)
+                Text(L("Grande")).tag(2)
+            }.pickerStyle(.segmented).listRowBackground(Color(white: 0.11))
+            Text(L("La pestaña de inicio es la que se abre al entrar en la app (la próxima vez que la abras). El tamaño de la letra cambia la letra sincronizada del reproductor."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var cacheSection: some View {
+        Section(L("Almacenamiento")) {
+            Button(role: .destructive) { confirmClearCache = true } label: {
+                HStack {
+                    Label(L("Borrar caché"), systemImage: "trash")
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)).foregroundStyle(.secondary)
+                }
+            }.disabled(!library.downloadProgress.isEmpty).listRowBackground(Color(white: 0.11))
+            Text(L("Borra miniaturas y datos temporales; se vuelven a crear solos. No toca tu música, tus listas, tus letras ni tus descargas. No se puede borrar mientras hay descargas en curso."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private func refreshCacheSize() {
+        Task.detached(priority: .utility) {
+            let n = MusyxCache.bytes()
+            await MainActor.run { cacheBytes = n }
+        }
     }
 
     // 4.0.0 b180: el List entero en un solo ViewBuilder superaba el limite de type-check
@@ -5796,7 +6156,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b208").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b209").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -6986,6 +7346,8 @@ struct RoutePicker: NSViewRepresentable {
 #endif
 
 struct PlayerProgress: View {
+    /// b209 (BUILD 11): Ajustes > Reproducción > Tiempo restante; tocar el tiempo de la derecha también lo cambia.
+    @AppStorage("remainingTime") private var remainingTime = true
     @ObservedObject var clock: PlaybackClock
     let accent: Color
     var playing = true
@@ -7077,7 +7439,8 @@ struct PlayerProgress: View {
                 HStack {
                     Text(time(shownNow)).contentTransition(.numericText())
                     Spacer()
-                    Text("-" + time(max(0, clock.duration - shownNow))).contentTransition(.numericText())
+                    Text(remainingTime ? "-" + time(max(0, clock.duration - shownNow)) : time(clock.duration)).contentTransition(.numericText())
+                        .contentShape(Rectangle()).onTapGesture { remainingTime.toggle() }
                 }
                     .font(.caption.monospacedDigit()).foregroundStyle(editing ? Color.primary : Color.secondary)
                     .animation(.easeInOut(duration: 0.25), value: Int(shownNow))
@@ -8566,6 +8929,8 @@ struct MiniPlayerBar: View {
                 Button(action: open) {
                     HStack(spacing: inline ? 8 : 10) {
                         BlendCover(library: library, full: false, size: inline ? 36 : (systemAccessory ? 42 : 46), accent: accent)
+                            // b209 (BUILD 11): con el vídeo elegido, el mini reproductor muestra el vídeo en vez de la carátula.
+                            .overlay { MiniVideoThumb(library: library, online: library.online, size: inline ? 36 : (systemAccessory ? 42 : 46)) }
                             .overlay { if !library.onlineStatus.isEmpty { ProgressView().tint(.white) } }
                         VStack(alignment: .leading, spacing: 3) {
                             (yaxDJ.presenting ? Text("Yax IA") : explicitTitle(song)).font(Font.system(.subheadline, weight: .bold)).foregroundStyle(.primary).lineLimit(1)
