@@ -592,6 +592,7 @@ enum DemoMode {
             return
         }
         guard let song = target else { return }
+        if screen == "video-viejo" { library.demoDropVideoCopy(song) }
         library.demoPlay(song)
         library.demoSetHistory(plain.filter { $0.id != song.id }.prefix(4).map { $0.id })
         try? await Task.sleep(nanoseconds: 1_500_000_000)

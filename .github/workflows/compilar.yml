@@ -79,7 +79,10 @@ jobs:
           APP_ID=com.yax.musix.iphone
           FECHA=$(date +%Y%m%d-%H%M)
           mkdir -p capturas/demo
+          APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
           xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          xcrun simctl uninstall "$SIM_UDID" $APP_ID || true
+          xcrun simctl install "$SIM_UDID" "$APP"
           xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen seed || true
           sleep 75
           xcrun simctl terminate "$SIM_UDID" $APP_ID || true
