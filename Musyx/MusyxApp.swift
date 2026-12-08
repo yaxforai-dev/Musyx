@@ -71,7 +71,7 @@ struct MusixApp: App {
                     Task { @MainActor in try? await Task.sleep(nanoseconds: 800_000_000); if !library.isPlaying { library.togglePlayback() } }
                 }
                 #if DEBUG && targetEnvironment(simulator)
-                let demoActive = UserDefaults.standard.string(forKey: "demoScreen") != nil
+                let demoActive = UserDefaults.standard.string(forKey: "demoScreen") != nil || UserDefaults.standard.bool(forKey: "noPrompt")
                 #else
                 let demoActive = false
                 #endif
