@@ -1598,7 +1598,6 @@ final class PlaybackClock: ObservableObject {
     }
 }
 
-@MainActor
 /// 4.0.0 b209 (BUILD 11, Ajustes): «Solo con Wi-Fi» para streaming y descargas. Cuenta como «sin Wi-Fi» la red móvil
 /// y cualquier red de uso limitado (punto de acceso personal, modo de datos reducido).
 enum NetworkPolicy {
@@ -1613,6 +1612,7 @@ enum NetworkPolicy {
     static var blocksData: Bool { wifiOnly && onMeteredNetwork }
 }
 
+@MainActor
 final class MusicLibrary: ObservableObject {
     /// Set by the app on launch so Siri / Shortcuts intents can reach the running library.
     static weak var shared: MusicLibrary?
