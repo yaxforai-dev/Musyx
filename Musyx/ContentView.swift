@@ -5857,6 +5857,7 @@ struct SettingsView: View {
     // con tipo explicito por el limite de type-check (b180).
     @AppStorage("keepAwake") private var keepAwake = false
     @AppStorage("wifiOnly") private var wifiOnly = false
+    @AppStorage("videoDest") private var videoDest = "app"
     @AppStorage("startTab") private var startTab = "inicio"
     @AppStorage("resumeOnOpen") private var resumeOnOpen = false
     @AppStorage("lyricsSize") private var lyricsSize = 1
@@ -5902,6 +5903,7 @@ struct SettingsView: View {
         settingsPage("Biblioteca y descargas") {
             descargasSection
             redSection
+            videosSection
             importarSection
             LyricsDownloadSection(songs: library.songs)
             KrokoModelSection()
@@ -5959,6 +5961,19 @@ struct SettingsView: View {
             Toggle(L("Reproducción automática (∞)"), isOn: $autoplaySimilar).listRowBackground(Color(white: 0.11))
             Toggle(L("Tiempo restante en la barra"), isOn: $remainingTime).listRowBackground(Color(white: 0.11))
             Text(L("Pantalla siempre encendida: la pantalla no se apaga mientras el reproductor abierto está sonando. Reanudar al abrir: al abrir la app, la última canción empieza a sonar sola donde la dejaste. Reproducción automática: al acabar la cola sigue con canciones parecidas (mismo artista o álbum). Tiempo restante: la barra muestra lo que queda (-2:31) en vez de la duración total."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    private var videosSection: some View {
+        Section(L("Vídeos")) {
+            Picker(L("Guardar vídeos descargados"), selection: $videoDest) {
+                Text(L("Solo en Musyx")).tag("app")
+                Text(L("En Musyx y en Archivos")).tag("files")
+                #if os(iOS)
+                Text(L("En Musyx y en Fotos")).tag("photos")
+                #endif
+            }.listRowBackground(Color(white: 0.11))
+            Text(L("Los vídeos que descargas del streaming siempre quedan dentro de Musyx (para el botón Vídeo/Imagen y el mini mando). Con «Archivos» además se copia a la misma carpeta que las descargas de audio (la que eliges arriba, o Archivos > En mi iPhone > Musyx > Descargas Musyx). Con «Fotos» además se guarda en tu carrete (iOS pide permiso solo para añadir). Los vídeos que importas tú desde Archivos no se copian: ya están donde los pusiste."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -6177,7 +6192,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b210").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b211").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

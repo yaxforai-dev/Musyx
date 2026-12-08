@@ -70,5 +70,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Musyx guarda en Fotos los vídeos que descargas, solo si lo eliges en Ajustes.</string>
 </dict>
 </plist>

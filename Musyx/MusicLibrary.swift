@@ -10,6 +10,9 @@ import UIKit
 import AppKit
 #endif
 import MediaPlayer
+#if canImport(Photos)
+import Photos
+#endif
 import ImageIO
 
 // Decode only the thumbnail, not a full-size cover followed by a resize.
@@ -1628,6 +1631,7 @@ final class MusicLibrary: ObservableObject {
     @Published private(set) var videoDownloadProgress: [String: Double] = [:]
     @Published private(set) var videoDownloaded: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "videoDownloaded") ?? [])
     private var videoDownloadTasks: [String: Task<Void, Never>] = [:]
+    private var pendingVideoNote: String?
     static func videoKey(_ track: OnlineTrack) -> String { downloadKey(track) + "#video" }
     func isVideoDownloaded(_ track: OnlineTrack) -> Bool { videoDownloaded.contains(Self.videoKey(track)) }
     func cancelVideoDownload(_ track: OnlineTrack) { videoDownloadTasks[Self.videoKey(track)]?.cancel() }
@@ -1640,6 +1644,20 @@ final class MusicLibrary: ObservableObject {
         if NetworkPolicy.blocksData { networkNotice = L("Tienes activado «Solo con Wi-Fi» en Ajustes. Conéctate a una red Wi-Fi para descargar, o desactiva ese ajuste."); return }
         videoDownloadProgress[key] = 0
         videoDownloadTasks[key] = Task { [weak self] in await self?.runVideoDownload(track, key: key) }
+    }
+    /// b211 (BUILD 11): dónde se guarda el vídeo descargado (Ajustes > Biblioteca y descargas > Vídeos): «app» (solo dentro de Musyx),
+    /// «files» (además una copia en Archivos, en la misma carpeta que las descargas de audio) o «photos» (además en Fotos, permiso solo de añadir).
+    private static func saveVideoToPhotos(_ url: URL) async -> Bool {
+        #if os(iOS)
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else { return false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges { _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url) }
+            return true
+        } catch { return false }
+        #else
+        return false
+        #endif
     }
     private func runVideoDownload(_ track: OnlineTrack, key: String) async {
         let safe = track.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
@@ -1682,12 +1700,17 @@ final class MusicLibrary: ObservableObject {
             guard exporter.status == .completed else {
                 throw exporter.error ?? NSError(domain: "Musix", code: 44, userInfo: [NSLocalizedDescriptionKey: L("La descarga del vídeo no se completó.")])
             }
+            let videoDest = UserDefaults.standard.string(forKey: "videoDest") ?? "app"
+            var destNote: String?
+            if videoDest == "files" { Self.copyToFiles(temp, title: track.title, artist: track.artist) }
+            else if videoDest == "photos", !(await Self.saveVideoToPhotos(temp)) { destNote = L("El vídeo se guardó en Musyx, pero Fotos no lo aceptó (¿permiso denegado?). Actívalo en Ajustes de iOS > Musyx > Fotos.") }
             await importFiles([temp])
             if let index = songs.lastIndex(where: { $0.isVideo == true && $0.title == track.title && $0.artist == "Archivo local" }) {
                 var updated = songs
                 updated[index].artist = track.artist
                 try? save(updated); songs = updated
             }
+            pendingVideoNote = destNote
             videoDownloaded.insert(key)
             UserDefaults.standard.set(Array(videoDownloaded), forKey: "videoDownloaded")
             Haptics.success()
@@ -1697,6 +1720,7 @@ final class MusicLibrary: ObservableObject {
         videoDownloadTasks[key] = nil
         videoDownloadProgress[key] = nil
         if let failure { networkNotice = L("No se pudo descargar el vídeo: ") + failure }
+        else if let note = pendingVideoNote { networkNotice = note; pendingVideoNote = nil }
     }
     var persistDebounce: Task<Void, Never>?
     /// b198: estaban en la extension de persistencia y Swift no permite propiedades almacenadas en extensions.
