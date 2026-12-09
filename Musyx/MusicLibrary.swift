@@ -1661,9 +1661,9 @@ final class MusicLibrary: ObservableObject {
     }
     /// b213: el vídeo se BAJA como archivo (trozos de 1 MB, igual que el audio) y se une en local; antes se exportaba desde la red y no bajaba nada.
     private func setVideoProgress(_ key: String, _ value: Double) { if videoDownloadProgress[key] != nil { videoDownloadProgress[key] = value } }
-    private static func exportPassthrough(_ asset: AVAsset, to destination: URL, onProgress: @escaping @Sendable (Double) -> Void) async throws {
+    private static func exportPassthrough(_ asset: AVAsset, to destination: URL, preset: String = AVAssetExportPresetPassthrough, onProgress: @escaping @Sendable (Double) -> Void) async throws {
         try? FileManager.default.removeItem(at: destination)
-        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw NSError(domain: "Musix", code: 43, userInfo: [NSLocalizedDescriptionKey: L("Este vídeo no se puede guardar.")])
         }
         exporter.outputURL = destination
@@ -1705,9 +1705,26 @@ final class MusicLibrary: ObservableObject {
         try audioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: sourceAudio, at: .zero)
         try await exportPassthrough(composition, to: destination, onProgress: onProgress)
     }
+    /// b221 (punto 6): cuando YouTube solo da emisión HLS, se baja ENTERA con AVAssetDownloadURLSession
+    /// (la única vía del sistema para descargar HLS) a un paquete local y se exporta a mp4 (recomprimiendo,
+    /// porque los trozos HLS no caben tal cual en un mp4). Resultado CI de b220: sin HLS no había formato.
+    private func downloadHLSVideo(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+        let box = HLSDownloadBox()
+        let package = try await box.download(url: url) { value in progress(value * 0.9) }
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent("musyx-hls-" + UUID().uuidString + ".movpkg")
+        try FileManager.default.moveItem(at: package, to: local)
+        defer { try? FileManager.default.removeItem(at: local) }
+        try await Self.exportPassthrough(AVURLAsset(url: local), to: destination, preset: AVAssetExportPresetHighestQuality) { value in progress(0.9 + value * 0.1) }
+    }
     /// b213: deja el vídeo (con audio) en `temp`. Vía 1: descarga por trozos + unión local. Vía 2 (si la 1 falla): la exportación directa de antes.
     private func produceVideoFile(_ track: OnlineTrack, key: String, temp: URL) async throws {
-        guard let plan = await VideoStreamResolver.plan(videoID: track.id, allowHLS: false) else {
+        var foundPlan = await VideoStreamResolver.plan(videoID: track.id, allowHLS: false)
+        if foundPlan == nil {
+            // b221 (punto 6): sin progresivo ni vídeo+audio separados solo queda la emisión HLS;
+            // también sirve para descargar: se baja entera con AVAssetDownloadURLSession (abajo).
+            foundPlan = await VideoStreamResolver.plan(videoID: track.id, allowHLS: true)
+        }
+        guard let plan = foundPlan else {
             throw NSError(domain: "Musix", code: 41, userInfo: [NSLocalizedDescriptionKey: L("No se encontró un vídeo descargable para esta pista.")])
         }
         let partVideo = FileManager.default.temporaryDirectory.appendingPathComponent("musyx-v-" + UUID().uuidString + ".mp4")
@@ -1719,8 +1736,12 @@ final class MusicLibrary: ObservableObject {
             let downloader = OnlineDownloader()
             switch plan {
             case .direct(let direct):
-                if direct.absoluteString.lowercased().contains("m3u8") { throw NSError(domain: "Musix", code: 45, userInfo: [NSLocalizedDescriptionKey: "emisión HLS: sin descarga por trozos"]) }
-                try await downloader.fetchFile(from: direct, to: temp, progress: report)
+                if direct.absoluteString.lowercased().contains("m3u8") {
+                    // b221: el HLS no se puede bajar por trozos ni exportar desde la red; se baja entero.
+                    try await downloadHLSVideo(direct, to: temp, progress: report)
+                } else {
+                    try await downloader.fetchFile(from: direct, to: temp, progress: report)
+                }
             case .merged(let videoPart, let audioPart):
                 try await downloader.fetchFile(from: videoPart, to: partVideo) { value in report(value * 0.7) }
                 try await downloader.fetchFile(from: audioPart, to: partAudio) { value in report(0.7 + value * 0.15) }
@@ -1730,6 +1751,8 @@ final class MusicLibrary: ObservableObject {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // b221: para HLS no hay más vías (la exportación desde la red no funciona con HLS); se informa directo.
+            if case .direct(let direct) = plan, direct.absoluteString.lowercased().contains("m3u8") { throw error }
             fastError = error.localizedDescription
         }
         let asset: AVAsset
@@ -5189,6 +5212,56 @@ extension MusicLibrary {
             pendingResume = (track, saved.list, saved.elapsed)
         } else { return }
         updateNowPlaying()
+    }
+}
+
+/// b221 (punto 6): descarga una emisión HLS entera a un paquete local (.movpkg) con
+/// AVAssetDownloadURLSession, la única vía del sistema para bajar HLS. Exige sesión en segundo plano.
+private final class HLSDownloadBox: NSObject, AVAssetDownloadDelegate, @unchecked Sendable {
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var onProgress: (@Sendable (Double) -> Void)?
+    private var session: AVAssetDownloadURLSession?
+    private var expectedSeconds: Double = 0
+    private var downloadedPackage: URL?
+    func download(url: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        onProgress = progress
+        let asset = AVURLAsset(url: url)
+        if let duration = try? await asset.load(.duration), duration.isValid, duration.seconds > 0 {
+            expectedSeconds = duration.seconds
+        }
+        let config = URLSessionConfiguration.background(withIdentifier: "musyx.hls." + UUID().uuidString)
+        let session = AVAssetDownloadURLSession(configuration: config, assetDownloadDelegate: self, delegateQueue: nil)
+        self.session = session
+        guard let task = session.makeAssetDownloadTask(asset: asset, assetTitle: "video", assetArtworkData: nil, options: nil) else {
+            session.invalidateAndCancel()
+            throw NSError(domain: "Musix", code: 50, userInfo: [NSLocalizedDescriptionKey: L("No se pudo empezar la descarga del vídeo.")])
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                self.continuation = cont
+                task.resume()
+            }
+        } onCancel: { task.cancel() }
+    }
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didLoad timeRange: CMTimeRange, totalTimeRangesLoaded loadedTimeRanges: [NSValue], timeRangeExpectedToLoad: CMTimeRange) {
+        guard expectedSeconds > 0 else { return }
+        var loaded = 0.0
+        for value in loadedTimeRanges { loaded += value.timeRangeValue.duration.seconds }
+        onProgress?(min(1, loaded / expectedSeconds))
+    }
+    func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, didFinishDownloadingTo location: URL) {
+        downloadedPackage = location
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.invalidateAndCancel()
+        if let error {
+            continuation?.resume(throwing: error)
+        } else if let downloadedPackage {
+            continuation?.resume(returning: downloadedPackage)
+        } else {
+            continuation?.resume(throwing: NSError(domain: "Musix", code: 51, userInfo: [NSLocalizedDescriptionKey: L("La descarga del vídeo terminó sin archivo.")]))
+        }
+        continuation = nil
     }
 }
 
