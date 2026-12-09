@@ -1,0 +1,21 @@
+MUSYX 4.0.0 beta 4 · b218
+ESTADO: corrige los 2 errores de compilación de b217 que viste en Xcode ("Cannot assign to
+value: 'observer' is a 'let' constant" y "'nil' cannot be assigned to type 'Any'"). Era una sola
+línea del Mix de streaming (al quitar los observadores del reproductor viejo). No se ha tocado
+nada más.
+
+CAMBIOS respecto a b217:
+- Arreglada la función detachPlayerObservers de OnlineMusic.swift (la única causa de los 2 errores).
+
+TODO LO DEMÁS es igual que b217:
+1. Mix en streaming (fundido cruzado con la pastilla Mix; videoclips nunca entran; respeta
+   "A Cola" y el temporizador de sueño; la reducción de voz se aplica a la pista que entra).
+2. Descarga real de YouTube con reintento de enlace fresco si YouTube corta a mitad.
+3. IA/feed nuevo "IA para ti" en la pestaña online (mix IA, lo que más escuchas mp3+streaming,
+   selección por artista, "Nuevo para ti"; se calcula en el iPhone; la parte online pide Wi-Fi).
+
+VERIFICACIÓN: esta build se compila en la CI del Mac para confirmar de verdad que no quedan
+errores. Hasta que la CI termine, su estado es ESCRITO SIN COMPILAR.
+
+PENDIENTE (igual que b217): unificación streaming+app (después); estrella / botón de vídeo
+online / "..." (pruébalos en esta build y dime); test real de descarga de YouTube (sale en la CI).

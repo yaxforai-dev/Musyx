@@ -1808,10 +1808,12 @@ final class OnlinePlayback: ObservableObject {
     var isActive: Bool { track != nil }
     var currentList: [OnlineTrack] { playlist }
     var remaining: [OnlineTrack] { index < playlist.count ? Array(playlist[index...]) : [] }
-    private let player = AVPlayer()
+    /// b217: var (no let): con el Mix activado, la canción que entra suena en un reproductor
+    /// auxiliar durante el fundido y, al terminar, ese auxiliar pasa a ser el principal (completeOnlineMix).
+    private var player = AVPlayer()
     /// 4.0.0 beta 4 rehecho (punto 4): true mientras suena un VIDEOCLIP (stream progresivo con
-    /// imagen). La UI muestra la superficie de vídeo en el hueco de la carátula. Sin crossfade:
-    /// el streaming nunca mezcla y el vídeo tampoco.
+    /// imagen). La UI muestra la superficie de vídeo en el hueco de la carátula. Un videoclip
+    /// nunca entra en el Mix: el fundido es solo para audio (b217).
     @Published private(set) var isVideoPlayback = false
     /// b156 (BUILD 4, punto 1): qué ver en el hueco de la carátula de una pista de YouTube. 0 = automático (vídeo solo en videoclips,
     /// como hasta ahora), 1 = siempre vídeo (también canciones), 2 = siempre imagen. Se recuerda entre sesiones.
@@ -1888,6 +1890,12 @@ final class OnlinePlayback: ObservableObject {
     /// What the user last asked for (play/pause), independent of the AVPlayer's own state. Used to resume after interruptions.
     @Published private(set) var wantsPlaying = false
     init() {
+        attachPlayerObservers()
+    }
+    /// b217: los observadores del reproductor principal viven en funciones porque el Mix de
+    /// streaming CAMBIA de reproductor al cruzar dos canciones: al terminar el fundido, el
+    /// auxiliar que trae la pista nueva se queda como principal y hay que pasarle los observadores.
+    private func attachPlayerObservers() {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor [weak self] in
                 guard let self, self.isActive else { return }
@@ -1898,6 +1906,7 @@ final class OnlinePlayback: ObservableObject {
                 let expected = self.lastPublishedElapsed + (self.lastPublishedRate > 0 ? Date().timeIntervalSince(self.lastPublishedAt) * self.lastPublishedRate : 0)
                 if abs(self.elapsed - expected) >= 1.5 { self.nowPlaying() }
                 if self.knownDuration > 0, self.isPlaying, !self.loading, self.elapsed >= self.knownDuration + 1.5 { self.finishPlayback() }
+                self.considerOnlineMix()
             }
         }
         rateObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -1909,6 +1918,10 @@ final class OnlinePlayback: ObservableObject {
                 self.nowPlaying()
             }
         }
+    }
+    private func detachPlayerObservers() {
+        if let current = observer { player.removeTimeObserver(current); observer = nil }
+        rateObservation = nil
     }
     /// 3.2 beta 3: a song that fails to resolve or to open is retried ONCE with a fresh link before an error is shown
     /// (a cached link can have expired). Cleared when a different song starts.
@@ -2138,7 +2151,7 @@ final class OnlinePlayback: ObservableObject {
     func setVolume(_ volume: Double) { player.volume = Float(min(1, max(0, volume))) }
     /// Soft pause: the intent flips now (button, lock screen), the library lowers the volume and then calls `pause()`.
     func beginSoftPause() { wantsPlaying = false; loading = false; status = ""; MPNowPlayingInfoCenter.default().playbackState = .paused }
-    func pause() { wantsPlaying = false; player.pause(); isPlaying = false; loading = false; status = ""; nowPlaying() }
+    func pause() { cancelOnlineMix(restoreVolume: true); wantsPlaying = false; player.pause(); isPlaying = false; loading = false; status = ""; nowPlaying() }
     func resume() {
         guard isActive else { return }
         if player.currentItem == nil {
@@ -2155,6 +2168,7 @@ final class OnlinePlayback: ObservableObject {
     }
     func seek(_ seconds: Double) {
         guard duration > 0 else { return }
+        cancelOnlineMix(restoreVolume: true)
         let target = min(max(0, seconds), duration)
         elapsed = target; nowPlaying()
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
@@ -2189,6 +2203,181 @@ final class OnlinePlayback: ObservableObject {
             self.playlist.append(contentsOf: added)
         }
     }
+    // MARK: - b217: Mix en streaming
+    /// Con la pastilla Mix encendida, la canción que sigue en la cola del streaming ENTRA sonando
+    /// antes de que acabe la actual: suena en un reproductor auxiliar con el volumen subiendo
+    /// mientras el principal baja, y al terminar el fundido el auxiliar pasa a ser el principal.
+    /// Sin análisis de BPM (eso es de archivos locales): la transición es un fundido cruzado de
+    /// la duración elegida en los ajustes de Mix (automática = 8 s). Solo audio: un videoclip
+    /// nunca entra en el Mix, y una pista que sonaría como videoclip tampoco.
+    private var mixPlayer: AVPlayer?
+    private var mixRangeLoader: OnlineRangeLoader?
+    private var mixTask: Task<Void, Never>?
+    private var mixInKey = ""
+    private var mixBaseVolume: Float = 1
+    /// b217: la biblioteca decide si el Mix puede adelantar solo a la siguiente del streaming
+    /// (false cuando hay una canción local «A Cola» esperando o el temporizador de sueño manda).
+    var mixAdvanceGate: (() -> Bool)?
+    /// Duración del fundido del Mix de streaming, de los mismos ajustes que el Mix local.
+    private nonisolated static func onlineMixSeconds() -> Double {
+        let defaults = UserDefaults.standard
+        let auto = defaults.object(forKey: "mixSecondsAuto") == nil ? true : defaults.bool(forKey: "mixSecondsAuto")
+        let chosen = auto ? 8.0 : defaults.double(forKey: "mixSeconds")
+        return min(20, max(3, chosen))
+    }
+    /// ¿Toca empezar la transición? Se consulta en cada pulso del reloj de reproducción.
+    private func considerOnlineMix() {
+        guard mixTask == nil, mixPlayer == nil, isPlaying, wantsPlaying, !loading, !isVideoPlayback else { return }
+        guard UserDefaults.standard.bool(forKey: "mixEnabled") else { return }
+        if let gate = mixAdvanceGate, !gate() { return }
+        guard duration > 45, index + 1 < playlist.count else { return }
+        let upcoming = playlist[index + 1]
+        // La siguiente sonaría como VÍDEO (mismo criterio que start()): sin Mix, cambio normal.
+        if upcoming.source == .youtube, visualMode == 1 || (visualMode == 0 && upcoming.isSong == false) { return }
+        let remaining = duration - elapsed
+        let fade = Self.onlineMixSeconds()
+        guard remaining > 1, remaining <= min(fade, duration / 2) else { return }
+        beginOnlineMix(upcoming, fade: min(fade, max(2, remaining - 0.3)))
+    }
+    private func beginOnlineMix(_ next: OnlineTrack, fade: Double) {
+        let token = generation
+        let key = next.source.rawValue + ":" + next.id
+        mixInKey = key
+        mixBaseVolume = player.volume
+        mixTask = Task { @MainActor [weak self, catalog] in
+            guard let self else { return }
+            do {
+                var url: URL
+                do { url = try await catalog.stream(next) }
+                catch {
+                    // Mismo reintento tranquilo que start(): un enlace caducado se pide fresco una vez.
+                    try Task.checkCancellation()
+                    await catalog.forget(next)
+                    try await Task.sleep(nanoseconds: 700_000_000)
+                    url = try await catalog.stream(next)
+                }
+                try Task.checkCancellation()
+                guard self.generation == token, self.mixInKey == key else { return }
+                let item: AVPlayerItem
+                if next.source == .youtube {
+                    // Mismo cargador por rangos que la reproducción normal (YouTube rechaza la petición sin rangos).
+                    let loader = OnlineRangeLoader(url: url); self.mixRangeLoader = loader
+                    item = AVPlayerItem(asset: loader.asset)
+                } else { item = AVPlayerItem(url: url) }
+                var length = next.seconds ?? 0
+                if length <= 0, let known = await catalog.knownSeconds(next.id) { length = known }
+                if length > 0 { item.forwardPlaybackEndTime = CMTime(seconds: length + 1, preferredTimescale: 600) }
+                // La reducción de voz también en la pista que entra por el Mix (mismo tap que start()).
+                if VocalKaraokeLevel.unitAvailable {
+                    let vocal = await VocalStreamTap.makeMix(for: item.asset, voiceKey: VocalVoiceStore.key(stream: key), voiceSignature: VocalVoiceStore.streamSignature(trackID: key, url: url))
+                    try Task.checkCancellation()
+                    guard self.generation == token, self.mixInKey == key else { return }
+                    if let vocal { item.audioMix = vocal }
+                }
+                item.audioTimePitchAlgorithm = .timeDomain
+                item.preferredForwardBufferDuration = 3
+                let incoming = AVPlayer(playerItem: item)
+                incoming.volume = 0
+                self.mixPlayer = incoming
+                incoming.play()
+                // El fundido: baja la que se va y sube la que entra, en pasos de 50 ms.
+                let steps = max(1, Int(fade / 0.05))
+                for step in 1...steps {
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                    try Task.checkCancellation()
+                    guard self.generation == token, self.mixInKey == key, self.mixPlayer === incoming else { return }
+                    let t = Double(step) / Double(steps)
+                    self.player.volume = self.mixBaseVolume * Float(1 - t)
+                    incoming.volume = self.mixBaseVolume * Float(t)
+                }
+                self.completeOnlineMix(next: next, incoming: incoming, url: url, length: length, key: key, fade: fade)
+            } catch {
+                // Fallo abierto: sin transición, la canción actual termina entera y sigue la cola como siempre.
+                self.cancelOnlineMix(restoreVolume: true)
+            }
+        }
+    }
+    /// Fin del fundido: el auxiliar (ya sonando) pasa a ser el reproductor principal y la pista
+    /// que entra se convierte en la actual, con sus observadores, su carátula y su ficha del sistema.
+    private func completeOnlineMix(next: OnlineTrack, incoming: AVPlayer, url: URL, length: Double, key: String, fade: Double) {
+        guard mixPlayer === incoming, mixInKey == key else { return }
+        let old = player
+        old.pause(); old.replaceCurrentItem(with: nil)
+        detachPlayerObservers()
+        player = incoming
+        mixPlayer = nil; mixRangeLoader = nil; mixTask = nil; mixInKey = ""
+        attachPlayerObservers()
+        index += 1
+        track = next
+        retriedKey = key; retriedOnce = false; internalRetry = false
+        endFired = false
+        isVideoPlayback = false
+        knownDuration = max(0, length); duration = knownDuration
+        elapsed = fade
+        installMixItemObservers(for: next, key: key, token: generation)
+        VocalStreamTap.setCurrent(streamID: key, url: url)
+        VocalVoiceStore.shared.setProtected([VocalVoiceStore.key(stream: key)], owner: "stream")
+        VocalStreamTap.ensureForCurrentLevel()
+        if let art = next.artworkURL {
+            artworkTask?.cancel()
+            artworkTask = Task { [weak self] in
+                let config = URLSessionConfiguration.ephemeral
+                config.httpCookieStorage = nil; config.httpShouldSetCookies = false
+                let session = URLSession(configuration: config)
+                defer { session.finishTasksAndInvalidate() }
+                guard let (data, _) = try? await session.data(from: art), !Task.isCancelled,
+                      let self, self.track?.id == next.id, self.track?.source == next.source else { return }
+                self.cover = ArtworkImage.load(data: data); self.nowPlaying()
+            }
+        }
+        loading = false; status = ""
+        nowPlaying(); resync()
+        prepareNext(); refillIfNeeded()
+        if let afterNext = playlist.dropFirst(index + 2).first { Task { await catalog.prefetch(afterNext) } }
+    }
+    /// Observadores de fin / fallo / tirón para el ítem que entra por el Mix (los mismos que pone start()).
+    private func installMixItemObservers(for track: OnlineTrack, key: String, token: UUID) {
+        guard let item = player.currentItem else { return }
+        if let old = endObserver { NotificationCenter.default.removeObserver(old) }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in guard let self, self.generation == token else { return }; self.finishPlayback() }
+        }
+        if let old = failedObserver { NotificationCenter.default.removeObserver(old) }
+        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token else { return }
+                let interruption = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                Task { await self.catalog.forget(track) }
+                if !self.retriedOnce, self.wantsPlaying {
+                    self.retriedOnce = true
+                    let list = self.playlist
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        guard let self, self.generation == token, self.track?.id == track.id else { return }
+                        self.error = nil
+                        self.internalRetry = true
+                        self.start(track, list: list)
+                    }
+                    return
+                }
+                self.pause(); self.error = "PLAYER/FIN: " + (interruption.map { OnlineCatalog.diagnostic($0) } ?? "flujo interrumpido") + " | " + track.source.rawValue + " " + track.id
+            }
+        }
+        if let old = stallObserver { NotificationCenter.default.removeObserver(old) }
+        stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in guard let self, self.generation == token else { return }; self.resync() }
+        }
+    }
+    /// Anula una transición en curso (pausa, salto, cambio de pista o parada): el auxiliar se
+    /// retira en silencio y el principal recupera el volumen que tenía antes del fundido.
+    private func cancelOnlineMix(restoreVolume: Bool) {
+        let wasMixing = mixTask != nil || mixPlayer != nil
+        mixTask?.cancel(); mixTask = nil
+        mixPlayer?.pause(); mixPlayer?.replaceCurrentItem(with: nil); mixPlayer = nil
+        mixRangeLoader?.cancel(); mixRangeLoader = nil
+        mixInKey = ""
+        if restoreVolume, wasMixing { player.volume = mixBaseVolume }
+    }
     func next() {
         PlaybackIntent.bump()
         guard index + 1 < playlist.count else { pause(); return }
@@ -2202,6 +2391,7 @@ final class OnlinePlayback: ObservableObject {
     }
     /// 3.2 beta 2: `preservingTrack` keeps `track` set while a new song replaces the old one, so the fixed player and the selection never pass through an empty state.
     func stop(preservingTrack: Bool = false) {
+        cancelOnlineMix(restoreVolume: true)
         wantsPlaying = false; generation = UUID(); loadTask?.cancel(); loadTask = nil; rangeLoader?.cancel(); rangeLoader = nil; artworkTask?.cancel(); artworkTask = nil; cover = nil; isVideoPlayback = false; player.pause(); player.replaceCurrentItem(with: nil)
         statusObservation = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
@@ -7388,6 +7578,18 @@ struct NovedadesScreen: View {
         let recent = feed.releases.filter { age($0) <= 120 }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
+                // b217: entrada al feed «IA para ti» (petición suya: recomendaciones por lo que
+                // escuchas mucho y los artistas que te gustan, mp3 y streaming juntos).
+                NavigationLink { IAFeedScreen(library: library, accent: accent, openPlayer: openPlayer).miniPlayerInset() } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.callout.weight(.bold)).foregroundStyle(accent)
+                        Text("IA para ti").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14))
+                }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
                 if !featured.isEmpty { AMFeaturedRail(library: library, accent: accent, items: featured) }
                 // b201: las mezclas online («Tu mix online» de tus artistas + «Nuevo para ti») viven
                 // también aquí, al principio de la parte online de la app.
@@ -7621,5 +7823,161 @@ final class OnlineMixStore: ObservableObject {
         if let data = try? JSONEncoder().encode(CacheBox(stamp: Date(), cards: mixes)) {
             UserDefaults.standard.set(data, forKey: Self.cacheKey)
         }
+    }
+}
+
+// MARK: - 4.0.0 b217: «IA para ti» (feed nuevo)
+/// El feed de IA: mezcla lo que MÁS escuchas (mp3 de tu biblioteca y streaming) con canciones de
+/// los artistas que te gustan. Las estadísticas no salen del iPhone; la red solo busca las
+/// canciones online de los artistas que ya escuchas. Las canciones online se ordenan por gusto
+/// (misma ponderación de siempre: lo que repites pesa más, lo que saltas pesa menos).
+@MainActor
+final class IAFeedStore: ObservableObject {
+    static let shared = IAFeedStore()
+    /// Tus mp3 más escuchados (cruzando estadísticas por título+artista).
+    @Published private(set) var topLocal: [Song] = []
+    /// Canciones online de tus artistas más escuchados, ya ordenadas por gusto.
+    @Published private(set) var topOnline: [OnlineTrack] = []
+    /// Una selección por cada artista que te gusta (nombre + canciones online).
+    @Published private(set) var artistMixes: [IAFeedArtistMix] = []
+    @Published private(set) var loading = false
+    private var loadedKey = ""
+    struct IAFeedArtistMix: Identifiable {
+        let name: String
+        let tracks: [OnlineTrack]
+        var id: String { name }
+    }
+    func refresh(library: MusicLibrary, force: Bool = false) {
+        // La parte local es barata: se recalcula siempre (no gasta red).
+        topLocal = Self.mostListenedLocal(library: library)
+        guard ListeningStats.enabled, LyricsStore.shared.wifi else { artistMixes = []; topOnline = []; return }
+        let artists = ListeningStats.shared.topArtists(6).map(\.name).filter { !$0.isEmpty }
+        let key = artists.joined(separator: "|")
+        guard !loading, force || key != loadedKey || topOnline.isEmpty else { return }
+        loadedKey = key
+        loading = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var mixes: [IAFeedArtistMix] = []
+            var all: [OnlineTrack] = []
+            var seen = Set<String>()
+            for name in artists.prefix(4) {
+                if let found = try? await OnlineCatalog.shared.searchSongsAndVideos(name, source: .youtube) {
+                    let songs = found.filter { $0.looksLikeVideo == false }.filter { seen.insert($0.id).inserted }
+                    let ordered = ListeningStats.shared.tasteOrderedOnline(Array(songs.prefix(10)))
+                    if !ordered.isEmpty { mixes.append(IAFeedArtistMix(name: name, tracks: ordered)) }
+                    all.append(contentsOf: ordered.prefix(6))
+                }
+            }
+            self.topOnline = ListeningStats.shared.tasteOrderedOnline(all)
+            self.artistMixes = mixes
+            self.loading = false
+        }
+    }
+    /// Las canciones de la biblioteca que más suenan, cruzando estadísticas por título+artista
+    /// sin distinguir mayúsculas ni acentos (mismo criterio que la cola de Yax IA).
+    static func mostListenedLocal(library: MusicLibrary, limit: Int = 12) -> [Song] {
+        func norm(_ text: String) -> String {
+            text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var byKey: [String: Song] = [:]
+        for song in library.songs where song.onlineTrack == nil {
+            byKey[norm(song.displayTitle) + "|" + norm(song.displayArtist)] = song
+        }
+        var out: [Song] = []
+        for stat in ListeningStats.shared.topSongs(60) where stat.plays > 0 {
+            if let match = byKey[norm(stat.title) + "|" + norm(stat.artist)] { out.append(match) }
+            if out.count >= limit { break }
+        }
+        return out
+    }
+}
+
+/// b217: pantalla «IA para ti»: tu feed personal. El botón de arriba pone tu mix IA al momento;
+/// debajo, lo que más escuchas (mp3 y streaming en la misma sección), una selección por artista
+/// que te gusta y el descubrimiento de «Nuevo para ti». Cada canción suena donde toca: los mp3
+/// por el reproductor local y lo online por streaming.
+struct IAFeedScreen: View {
+    @ObservedObject var library: MusicLibrary
+    let accent: Color
+    let openPlayer: () -> Void
+    @ObservedObject private var iaFeed = IAFeedStore.shared
+    @ObservedObject private var mixes = OnlineMixStore.shared
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 24) {
+                Button {
+                    Haptics.select()
+                    if let first = iaFeed.topOnline.first { library.startOnline(first, list: iaFeed.topOnline); openPlayer() }
+                    else if let first = iaFeed.topLocal.first { library.play(first, in: iaFeed.topLocal); openPlayer() }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.title3.weight(.bold))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Reproducir mi mix IA").font(.headline)
+                            Text("Hecho con lo que más escuchas").font(.caption).opacity(0.9)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "play.fill").font(.title3)
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 18).padding(.vertical, 16)
+                    .background(accent, in: RoundedRectangle(cornerRadius: 18))
+                }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
+                if !iaFeed.topLocal.isEmpty || !iaFeed.topOnline.isEmpty {
+                    HomeSongPages(library: library, accent: accent, title: "Lo que más escuchas", local: iaFeed.topLocal, online: iaFeed.topOnline, openPlayer: openPlayer)
+                }
+                ForEach(iaFeed.artistMixes) { mix in
+                    VStack(alignment: .leading, spacing: 10) {
+                        AMHeader(text: mix.name)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 14) {
+                                ForEach(mix.tracks.prefix(10)) { track in
+                                    Button { Haptics.tap(); library.startOnline(track, list: mix.tracks); openPlayer() } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent)
+                                            explicitTitle(track).font(.subheadline.weight(.semibold)).lineLimit(1).frame(width: 150, alignment: .leading)
+                                            Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 150, alignment: .leading)
+                                        }
+                                    }.buttonStyle(MusixPressStyle())
+                                    .contextMenu { StreamingTrackActions(library: library, track: track) }
+                                }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                }
+                if !mixes.cards.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        AMHeader(text: "Nuevo para ti")
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: 14) {
+                                ForEach(mixes.cards) { mix in
+                                    Button {
+                                        Haptics.select()
+                                        if let first = mix.tracks.first { library.startOnline(first, list: mix.tracks) }
+                                        openPlayer()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            OnlineCover(url: mix.artworkURL, image: nil, size: 150, accent: accent)
+                                            Text(mix.title).font(.subheadline.weight(.semibold)).lineLimit(1).frame(width: 150, alignment: .leading)
+                                            Text(mix.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 150, alignment: .leading)
+                                        }
+                                    }.buttonStyle(MusixPressStyle())
+                                }
+                            }.padding(.horizontal, 16)
+                        }
+                    }
+                }
+                if iaFeed.loading && iaFeed.topOnline.isEmpty { HomeLoadingRow() }
+                if iaFeed.topLocal.isEmpty && iaFeed.topOnline.isEmpty && !iaFeed.loading {
+                    Text("Escucha música y aquí aparecerá tu feed hecho a medida: lo que más suena y los artistas que te gustan.")
+                        .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 16)
+                }
+            }.padding(.vertical, 12)
+        }
+        .background(Color.black).navigationTitle("IA para ti").tint(accent)
+        .task { iaFeed.refresh(library: library, force: true); mixes.refresh(library: library) }
+        .refreshable { iaFeed.refresh(library: library, force: true) }
     }
 }

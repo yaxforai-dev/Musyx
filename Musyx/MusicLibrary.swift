@@ -2452,6 +2452,13 @@ final class MusicLibrary: ObservableObject {
             } else if let id = self.userQueue.first, let queued = self.song(withID: id) { self.internalAdvance = true; self.play(queued); self.internalAdvance = false
             } else { self.online.next() }
         }
+        // b217: el Mix de streaming no adelanta solo cuando hay una canción local «A Cola»
+        // esperando o el temporizador de sueño («al acabar esta canción») está armado: esos
+        // casos los manda onEnded, como hasta ahora.
+        online.mixAdvanceGate = { [weak self] in
+            guard let self else { return true }
+            return self.userQueue.isEmpty && !self.sleepAfterSong
+        }
         online.$wantsPlaying.sink { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()
@@ -3735,15 +3742,35 @@ final class MusicLibrary: ObservableObject {
                 let accepted = await acceptDuplicate("\(track.title) parece estar ya en Canciones por título, artistas y duración. ¿Reemplazar la copia de Musyx por esta descarga?")
                 if !accepted { downloadTasks[key] = nil; downloadProgress[key] = nil; return }
             }
-            let url = try await online.catalog.stream(track)
-            try Task.checkCancellation()
             let progress: @Sendable (Double) -> Void = { [weak self] value in
                 Task { @MainActor [weak self] in
                     guard let self, self.downloadTasks[key] != nil else { return }
                     self.downloadProgress[key] = value
                 }
             }
-            let ext = try await downloader.download(track, from: url, to: temp, progress: progress)
+            // b217: descarga real de YouTube con reintento. Si el enlace firmado caduca a mitad
+            // (YouTube corta la transferencia con un 403) o la resolución falla una vez, se olvida
+            // el enlace, se pide uno fresco y se reintenta UNA vez desde el principio antes de
+            // mostrar el error.
+            var ext = ""
+            var downloadError: Error?
+            for attempt in 1...2 {
+                do {
+                    let url = try await online.catalog.stream(track)
+                    try Task.checkCancellation()
+                    ext = try await downloader.download(track, from: url, to: temp, progress: progress)
+                    downloadError = nil
+                    break
+                } catch {
+                    if error is CancellationError || (error as? URLError)?.code == .cancelled { throw error }
+                    downloadError = error
+                    if attempt < 2 {
+                        await online.catalog.forget(track)
+                        try? await Task.sleep(nanoseconds: 700_000_000)
+                    }
+                }
+            }
+            if let downloadError { throw downloadError }
             try Task.checkCancellation()
             var filename = fileID.uuidString + "." + ext
             var file = directory.appendingPathComponent(filename)
