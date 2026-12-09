@@ -1,0 +1,2 @@
+FALLO tras 6 s; en biblioteca como vídeo: false; aviso: No se pudo descargar el vídeo: Error desconocido
+AUDIO: OK tras 2 s; aviso: ninguno
