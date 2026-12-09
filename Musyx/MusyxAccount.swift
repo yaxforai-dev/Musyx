@@ -65,13 +65,37 @@ import ClerkKit
         #endif
     }
     /// 4.0.0 build 3: acceso con Google a través de la cuenta Musyx (Clerk). Requiere activar Google en el panel de Clerk.
-    /// ESCRITO SIN COMPILAR: si Xcode se queja de `signInWithOAuth`, es el nombre de la llamada en tu versión de ClerkKit.
+    /// b229: el viaje a Google devuelve un ACCESO (cuenta ya existente) o un ALTA nueva; antes se
+    /// descartaba ese resultado y cualquier alta nueva acababa en «No se pudo completar el acceso».
+    /// Ahora se mira el estado real: si el alta queda a medias porque esta instancia pide nombre de
+    /// usuario, se completa aquí con uno derivado de su correo de Google; y si falta otra cosa, el
+    /// mensaje dice QUÉ falta en vez del error genérico.
     func authenticateWithGoogle() async {
         guard !busy else { return }; busy = true; message = nil
         defer { busy = false }
         #if canImport(ClerkKit)
         do {
-            _ = try await Clerk.shared.auth.signInWithOAuth(provider: .google)
+            let result = try await Clerk.shared.auth.signInWithOAuth(provider: .google)
+            switch result {
+            case .signIn(let signIn):
+                if signIn.status == .complete, let sessionID = signIn.createdSessionId {
+                    try await Clerk.shared.auth.setActive(sessionId: sessionID)
+                } else {
+                    throw AccountError.oauthDetail("Google respondió bien, pero el acceso quedó a medias (" + signIn.status.rawValue + "). Reintenta o entra con tu usuario y contraseña.")
+                }
+            case .signUp(let signUp):
+                var current = signUp
+                if current.status == .missingRequirements, current.missingFields.contains(.username) {
+                    current = try await completeGoogleUsername(current)
+                }
+                if current.status == .complete, let sessionID = current.createdSessionId {
+                    try await Clerk.shared.auth.setActive(sessionId: sessionID)
+                } else {
+                    let missing = current.missingFields.map { $0.rawValue }.joined(separator: ", ")
+                    let detail = missing.isEmpty ? current.status.rawValue : missing
+                    throw AccountError.oauthDetail("El alta con Google quedó a medias; faltan: " + detail + ". Reintenta o crea la cuenta con usuario y contraseña.")
+                }
+            }
             UserDefaults.standard.removeObject(forKey: "musyx.deletedAccountID")
             await refresh()
             guard userID != nil else { throw AccountError.incomplete }
@@ -80,6 +104,33 @@ import ClerkKit
         message = L("Este proyecto necesita la dependencia de cuenta configurada en Xcode.")
         #endif
     }
+    #if canImport(ClerkKit)
+    /// b229: completa el nombre de usuario que pide esta instancia cuando el alta viene de Google
+    /// (Google no lo trae). Se deriva del correo y, si está pillado, se prueba con sufijo numérico.
+    private func completeGoogleUsername(_ signUp: SignUp) async throws -> SignUp {
+        let base = googleUsernameBase(signUp)
+        var candidate = base
+        var lastError: Error = AccountError.incomplete
+        for attempt in 0..<5 {
+            do { return try await signUp.update(username: candidate) }
+            catch {
+                lastError = error
+                candidate = base + String(Int.random(in: 100...999))
+            }
+            if attempt == 4 { throw lastError }
+        }
+        throw lastError
+    }
+    private func googleUsernameBase(_ signUp: SignUp) -> String {
+        let email = signUp.emailAddress ?? ""
+        let prefix = email.split(separator: "@").first.map(String.init) ?? ""
+        let cleaned = String(prefix.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        var base = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if base.isEmpty { base = "musyx" }
+        if base.count < 4 { base += String("musyx".prefix(4 - base.count)) }
+        return base
+    }
+    #endif
     func signOut() async {
         guard !busy else { return }; busy = true; message = nil
         defer { busy = false }
@@ -128,11 +179,13 @@ import ClerkKit
     }
     enum AccountError: LocalizedError {
         case emptyCredentials, incomplete, noSession
+        case oauthDetail(String)
         var errorDescription: String? {
             switch self {
             case .emptyCredentials: return L("Escribe tu usuario y contraseña.")
             case .incomplete: return L("No se pudo completar el acceso. Revisa los datos de tu cuenta.")
             case .noSession: return L("Inicia sesión para acceder a tu copia.")
+            case .oauthDetail(let detail): return detail
             }
         }
     }

@@ -1,0 +1,26 @@
+MUSYX 4.0.0 · b229
+==================
+ESCRITO, SIN COMPILAR NI PROBAR (runner apagado; si Xcode marca algo, dímelo tal cual y va en b230).
+
+QUÉ ARREGLA (solo esto):
+- "Continuar con Google" en Cuenta y copia. Antes salía "No se pudo completar el acceso. Revisa los
+  datos de tu cuenta." aunque Google hubiese ido bien. Causa: la app descartaba lo que Clerk responde
+  tras Google; para cuentas NUEVAS el alta quedaba a medias (esta instancia pide nombre de usuario,
+  que Google no trae) y la app no hacía nada con eso.
+- Ahora: si el alta con Google queda a medias por falta de nombre de usuario, la app lo completa sola
+  con uno derivado de tu correo de Google (y si está pillado, prueba con sufijo). Si el acceso queda
+  a medias por OTRA cosa, el mensaje te dice QUÉ falta en vez del error genérico.
+
+CÓMO PROBAR: Cuenta y copia > "Continuar con Google" > elige tu cuenta. Debería entrar y crear tu
+cuenta Musyx. Si no, el mensaje ahora dice el motivo exacto: dímelo tal cual.
+
+VERIFICADO POR MÍ:
+- Google ya está ACTIVADO en el panel de Clerk (lo hice con tu código; verificado en la configuración
+  pública de la instancia: oauth_google enabled=true).
+- La API usada coincide con clerk-ios 1.7.1 (la versión del proyecto), comprobado en su código fuente:
+  TransferFlowResult (.signIn/.signUp), estados, missingFields y update(username:).
+
+NO VERIFICADO: compilar (runner apagado) ni el viaje completo con Google de verdad (necesita tu
+iPhone). Nada más tocado respecto a b228 (que sigue llevando lo de la sesión de YouTube del streaming,
+que es otra cosa distinta).
+- Versión 229 x6 y "Versión 4.0.0 beta 4 · b229" en Acerca de.
