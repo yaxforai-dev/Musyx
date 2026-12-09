@@ -611,17 +611,40 @@ enum DemoMode {
             return
         }
         if screen == "online" {
-            // b222: captura del reproductor con una canción ONLINE de verdad (cabecera con estrella y «...»).
-            // Vídeo largo (Big Buck Bunny, 10:34) para que la descarga de audio siga en marcha en la captura.
-            let track = OnlineTrack(id: "aqz-KE-bpKQ", source: .youtube, title: "Big Buck Bunny", artist: "Blender", seconds: 634, artworkURL: nil, streamURL: nil)
+            // b222: flujo real de usuario (petición suya): BUSCAR un vídeo online con la misma búsqueda
+            // de la app, ponerlo y pulsar descargar audio y vídeo, con el reproductor abierto. Deja el
+            // resultado de extremo a extremo en Documents/online.txt.
+            let log = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("online.txt")
             library.networkNotice = nil
-            library.startOnline(track, list: [track])
-            // b222: tambien se ponen a bajar el audio y el video para que la captura ensene el
-            // indicador visible de descarga ("Descargando cancion/video ... %") en el reproductor.
-            try? await Task.sleep(nanoseconds: 9_000_000_000)
-            library.downloadOnline(track)
-            library.downloadVideo(track)
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            library.errorMessage = nil
+            var line = "BUSQUEDA: "
+            do {
+                let results = try await OnlineCatalog.shared.searchSongsAndVideos("big buck bunny", source: .youtube)
+                let track = results.first(where: { $0.isSong != true }) ?? results.first
+                if let track {
+                    line += "\(results.count) resultados; elegido: \(track.title) — \(track.artist) [\(track.id)], \(Int(track.seconds ?? 0)) s\n"
+                    try? line.write(to: log, atomically: true, encoding: .utf8)
+                    library.startOnline(track, list: [track])
+                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    library.downloadOnline(track)
+                    library.downloadVideo(track)
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    post("player")
+                    var waited = 0
+                    while waited < 60 {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000); waited += 1
+                        let audioDone = library.isDownloaded(track) || library.errorMessage != nil
+                        let videoDone = library.isVideoDownloaded(track) || library.networkNotice != nil
+                        if audioDone && videoDone { break }
+                    }
+                    line += "RESULTADO tras \(waited) s: audio \(library.isDownloaded(track) ? "OK" : "FALLO") (aviso: \(library.errorMessage ?? "ninguno")); video \(library.isVideoDownloaded(track) ? "OK" : "FALLO") (aviso: \(library.networkNotice ?? "ninguno"))\n"
+                } else {
+                    line += "0 resultados\nRESULTADO: sin pista que probar\n"
+                }
+            } catch {
+                line += "fallo: \(error.localizedDescription)\nRESULTADO: búsqueda fallida\n"
+            }
+            try? line.write(to: log, atomically: true, encoding: .utf8)
             post("player")
             return
         }
