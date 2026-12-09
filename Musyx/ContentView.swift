@@ -3191,7 +3191,10 @@ private struct SongRowView: View, Equatable {
     /// solo escriben @State del padre: una copia antigua escribe el estado actual igualmente.
     /// La cola se lee de `cache` en el momento del toque, asi que tampoco entra en la igualdad.
     static func == (a: SongRowView, b: SongRowView) -> Bool {
-        a.song == b.song && a.flat == b.flat && a.numbered == b.numbered &&
+        // b225 (causa real de «favorito sigue pidiendo 2 toques»): b223 metió `fav` como valor de
+        // entrada pero se olvidó compararlo aquí, así que la fila seguía sin redibujarse al primer
+        // toque. Con `a.fav == b.fav` la estrella mini sale al PRIMER toque.
+        a.song == b.song && a.fav == b.fav && a.flat == b.flat && a.numbered == b.numbered &&
         a.selecting == b.selecting && a.isSelected == b.isSelected &&
         a.accent == b.accent && a.playlistID == b.playlistID &&
         a.library === b.library && a.cache === b.cache && a.artwork === b.artwork &&
@@ -6396,7 +6399,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b224").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b225").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

@@ -3192,20 +3192,9 @@ struct OnlineView: View {
             for list in found.prefix(3) where seenLists.insert(list.id).inserted { lists.append(list) }
         }
         playlistShelf = Array(lists.prefix(10))
-        // b223 (punto 10): si alguna lista vino SIN portada (la búsqueda no siempre la trae), se pide
-        // la página de esa lista y se usa la carátula de su primera canción, como hace su propia ficha.
-        let missing = playlistShelf.filter { $0.artworkURL == nil }
-        if !missing.isEmpty {
-            Task {
-                for list in missing.prefix(4) {
-                    guard let page = try? await catalog.playlistPage(list.id), let art = page.tracks.first?.artworkURL else { continue }
-                    if let index = playlistShelf.firstIndex(where: { $0.id == list.id }) {
-                        let old = playlistShelf[index]
-                        playlistShelf[index] = PublicPlaylist(id: old.id, title: old.title, owner: old.owner, artworkURL: art, countLabel: old.countLabel, ownerChannelID: old.ownerChannelID)
-                    }
-                }
-            }
-        }
+        // b225: el reintento de portada de b223 (pedir la página de cada lista sin imagen) se RETIRA:
+        // era una ráfaga de peticiones extra justo al entrar y es sospechoso del corte online. Queda
+        // solo el arreglo pasivo de tamaños de CoverImageStore (no hace peticiones nuevas).
     }
     private func search() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines); guard !text.isEmpty else { return }
@@ -3351,10 +3340,8 @@ struct PublicPlaylistScreen: View {
             tracks = (more ? tracks : []) + page.tracks.filter { seen.insert($0.id).inserted }
             continuation = page.continuation == token ? nil : page.continuation
             didLoad = true
-            // b223 (punto 3, «mejora la canción online al empezar»): al abrir una playlist pública se
-            // precargan los enlaces de las dos primeras canciones; al pulsar una, el audio arranca sin
-            // pagar la resolución (la búsqueda y las pantallas de artista ya lo hacían; aquí faltaba).
-            if !more { let warm = Array(tracks.prefix(2)); if !warm.isEmpty { Task { for track in warm { await catalog.prefetch(track) } } } }
+            // b225: la precarga de b223 se RETIRA (posible causa de «no funciona nada online»: ráfaga
+            // de resoluciones al abrir una playlist). Vuelve el arranque de b222, que iba bien.
         } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
@@ -4525,9 +4512,14 @@ struct OnlineRow: View {
                     OnlineCover(url: track.artworkURL, image: isCurrent ? playback.cover : nil, size: 52, accent: accent, loading: isCurrent && playback.loading)
                     VStack(alignment: .leading, spacing: 3) {
                         explicitTitle(track).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
-                        Text(track.artist + (track.seconds.map { " · " + onlineTime($0) } ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        // b225 (causa real de «los tres puntos se suben recargando»): la línea extra de
+                        // «Cargando…» aparecía DEBAJO del artista solo al cargar, cambiaba el alto de la
+                        // fila y movía el «...». Ahora el estado sustituye a la línea del artista (mismo
+                        // hueco, misma altura): la fila y el «...» no se mueven nunca.
                         if isCurrent && playback.loading {
-                            Text(playback.status.isEmpty ? L("Cargando…") : playback.status).font(.caption2).foregroundStyle(accent)
+                            Text(playback.status.isEmpty ? L("Cargando…") : playback.status).font(.caption).foregroundStyle(accent).lineLimit(1)
+                        } else {
+                            Text(track.artist + (track.seconds.map { " · " + onlineTime($0) } ?? "")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)

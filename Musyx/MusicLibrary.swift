@@ -2520,7 +2520,6 @@ final class MusicLibrary: ObservableObject {
                 let song = Self.transientSong(track)
                 self.onlineSong = song; self.currentID = song.id
                 self.elapsed = 0; self.duration = track.seconds ?? 0
-                MPRemoteCommandCenter.shared().likeCommand.isActive = self.isFav(song)
             } else if let old = self.onlineSong {
                 self.artwork.removeValue(forKey: old.id)
                 self.onlineSong = nil
@@ -4618,7 +4617,6 @@ final class MusicLibrary: ObservableObject {
         if let npArtwork { info[MPMediaItemPropertyArtwork] = npArtwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        MPRemoteCommandCenter.shared().likeCommand.isActive = isFav(song)
         lastNowPlayingUpdate = position
     }
     private func toggleFromRemote() {
@@ -4674,21 +4672,11 @@ final class MusicLibrary: ObservableObject {
         [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand].forEach { $0.isEnabled = true }
         // Next/previous song buttons on the lock screen, not 15 s jumps.
         [c.skipForwardCommand, c.skipBackwardCommand, c.seekForwardCommand, c.seekBackwardCommand,
-         c.dislikeCommand, c.bookmarkCommand, c.changeRepeatModeCommand, c.changeShuffleModeCommand,
+         c.likeCommand, c.dislikeCommand, c.bookmarkCommand, c.changeRepeatModeCommand, c.changeShuffleModeCommand,
          c.changePlaybackRateCommand, c.ratingCommand].forEach { $0.isEnabled = false }
-        // b223 (punto 7): la estrella TAMBIÉN en el reproductor nativo de iOS (pantalla bloqueada y
-        // centro de control). El botón «Me gusta» del sistema marca la canción que suena como
-        // favorita con UNA pulsación, igual que la estrella de dentro de la app (si la online aún no
-        // está en la biblioteca se guarda primero, por toggleFavoriteAny). El estado relleno/vacío
-        // (isActive) se mantiene en updateNowPlaying, en el espejo online y en toggleFavorite.
-        c.likeCommand.localizedTitle = L("Favorito")
-        c.likeCommand.localizedShortTitle = L("Favorito")
-        remoteTargets.append((c.likeCommand, c.likeCommand.addTarget { [weak self] _ in
-            self?.remote { lib in
-                if let song = lib.currentSong ?? lib.onlineSong { lib.toggleFavoriteAny(song) }
-            } ?? .commandFailed
-        }))
-        c.likeCommand.isEnabled = true
+        // b225: la estrella del reproductor nativo de iOS (b223, punto 7) se RETIRA: tocaba
+        // MPRemoteCommandCenter en la ruta de arranque online y es sospechosa del corte online.
+        // Vuelve exactamente el mando remoto de b222, que funcionaba.
     }
     /// Idempotent: Play never pauses and Pause never plays, whatever the UI believed a moment ago.
     private func remotePlay() {
