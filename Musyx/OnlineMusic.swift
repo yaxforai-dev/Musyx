@@ -1566,32 +1566,9 @@ struct OnlineVideoOverlay: View {
                         .accessibilityLabel("Ampliar videoclip")
                     }
                 }
-                // b223 (punto 5): botones de ir atrás / adelante sobre el videoclip, como en su
-                // captura de referencia (doble triángulo blanco, esquinas redondeadas, fondo oscuro):
-                // -10 s, reproducir/pausa y +10 s. No sustituyen a nada: antes el vídeo online no
-                // tenía ningún control propio (solo la barra de progreso del reproductor).
-                .overlay(alignment: .bottom) {
-                    if !mini, let lib = library {
-                        HStack(spacing: 18) {
-                            Button { Haptics.tap(); lib.seek(to: max(0, lib.clock.elapsed - 10)) } label: {
-                                Image(systemName: "backward.fill").font(.system(size: 18, weight: .bold))
-                                    .frame(width: 46, height: 36)
-                            }.accessibilityLabel(L("Atrás 10 segundos"))
-                            Button { Haptics.tap(); lib.togglePlayback() } label: {
-                                Image(systemName: lib.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 22, weight: .bold))
-                                    .frame(width: 54, height: 40)
-                            }.accessibilityLabel(lib.isPlaying ? L("Pausar") : L("Reproducir"))
-                            Button { Haptics.tap(); lib.seek(to: lib.clock.elapsed + 10) } label: {
-                                Image(systemName: "forward.fill").font(.system(size: 18, weight: .bold))
-                                    .frame(width: 46, height: 36)
-                            }.accessibilityLabel(L("Adelante 10 segundos"))
-                        }
-                        .foregroundStyle(.white).buttonStyle(.plain)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                        .padding(.bottom, 8)
-                    }
-                }
+                // b224 (corrección suya del punto 5): SIN botones sobre el videoclip — los dobles
+                // triángulos de su captura eran el diseño nuevo de los botones del reproductor
+                // normal (anterior / play / siguiente), no un mini mando de ±10 s aquí.
                 .fullScreenCover(isPresented: $showFull) {
                     OnlineVideoFullScreen(player: player, isPresented: $showFull, library: library)
                 }

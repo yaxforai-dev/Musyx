@@ -5024,8 +5024,11 @@ struct PlayerView: View {
                                 .foregroundStyle(library.eqEnabled ? accent : Color.white)
                                 .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                         }.accessibilityLabel("Ecualizador")
+                        // b224 (punto 5 corregido por él): los botones de pasar canción del reproductor
+                        // normal llevan SU diseño de referencia: doble triángulo blanco sin barra
+                        // (backward.fill / forward.fill), como el play de siempre. Solo cambia el icono.
                         Button { Haptics.tap(); editing = false; prevTick += 1; library.previous() } label: {
-                            Group { if yax.active { YaxIcon(symbol: "backward.end.fill", pixel: true, size: 26) } else { Image(systemName: "backward.end.fill").font(.system(size: 27)) } }.foregroundStyle(.white)
+                            Group { if yax.active { YaxIcon(symbol: "backward.fill", pixel: true, size: 26) } else { Image(systemName: "backward.fill").font(.system(size: 27)) } }.foregroundStyle(.white)
                                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : prevTick)
                                 .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                         }.buttonStyle(PlayPressStyle()).accessibilityLabel(L("Anterior"))
@@ -5039,7 +5042,7 @@ struct PlayerView: View {
                                 .contentShape(Rectangle())
                         }.buttonStyle(PlayPressStyle()).accessibilityLabel(library.playbackRequested ? L("Pausar") : L("Reproducir"))
                         Button { Haptics.tap(); editing = false; nextTick += 1; library.next() } label: {
-                            Group { if yax.active { YaxIcon(symbol: "forward.end.fill", pixel: true, size: 26) } else { Image(systemName: "forward.end.fill").font(.system(size: 27)) } }.foregroundStyle(.white)
+                            Group { if yax.active { YaxIcon(symbol: "forward.fill", pixel: true, size: 26) } else { Image(systemName: "forward.fill").font(.system(size: 27)) } }.foregroundStyle(.white)
                                 .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : nextTick)
                                 .frame(maxWidth: .infinity, minHeight: 50).contentShape(Rectangle())
                         }.buttonStyle(PlayPressStyle()).accessibilityLabel(L("Siguiente"))
@@ -6393,7 +6396,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b223").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b224").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
