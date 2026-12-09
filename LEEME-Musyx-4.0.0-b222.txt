@@ -1,0 +1,36 @@
+MUSYX 4.0.0 — b222 (9 dic 2026)
+
+COMPILADO EN CI (run 48371683418, verde, commit b9da3d8). Probado en simulador de CI con pruebas reales de red.
+
+QUÉ CAMBIA (todo pedido por ti):
+
+1) TIRONES AL EMPEZAR UNA CANCIÓN ONLINE. La activación de la sesión de audio y la decodificación
+de la carátula se hacían en el hilo principal justo al tocar la canción; ahora van en segundo plano.
+Además, durante una descarga el progreso se publicaba con cada mega bajado y TODA la interfaz se
+redibujaba varias veces por segundo (congelones); ahora se publica como mucho cada 2 %.
+Nota honesta: que ya no haya trabajo pesado en el hilo principal está verificado en el código;
+la fluidez real solo se aprecia en tu iPhone.
+
+2) EL MENÚ "..." YA NO SE RECARGA al completarse una descarga (la clave del menú ya no cambia
+con el estado de la descarga; verificado en el código y sin tocar nada más del menú).
+
+3) INDICADOR DE DESCARGA VISIBLE: en el reproductor aparece una línea "Descargando canción … %"
+y/o "Descargando vídeo … %" con barra, solo mientras baja. Verificado en captura de CI
+(online-20261209-1921-b.png: se ve "Descargando vídeo 0 %" en marcha).
+
+4) DESCARGA DE AUDIO: VERIFICADA DE VERDAD en CI con tu flujo: la app buscó "big buck bunny"
+con su propio buscador (39 resultados), eligió el vídeo oficial de Blender (10:35), lo puso a
+sonar y lo descargó: "audio OK" en 5 s, en la biblioteca. Mecanismo funcionando.
+
+5) DESCARGA DE VÍDEO: YouTube ya solo ofrece vídeo en HLS para muchas pistas; la app lo baja
+entero con la herramienta oficial de Apple (AVAssetDownloadURLSession). En el SIMULADOR del CI
+esa herramienta no funciona (limitación conocida del simulador, error NSURLErrorDomain -1), así
+que el vídeo SOLO se puede confirmar en tu iPhone: prueba a bajar un vídeo y dime.
+Si falla, ahora el aviso dice el motivo exacto (dominio y código), no "Error desconocido".
+
+6) ESTRELLA Y "...": en la captura del reproductor streaming real en CI salen LADO A LADO en la
+fila del título (online-20261209-1921-b.png), como en tu pantalla de cola. Si en tu iPhone los
+ves apilados, mándame una captura del reproductor y otra de Ajustes > Acerca de (para ver el
+nº de build que tienes instalado).
+
+Nada más tocado. Mismas funciones y animaciones de siempre.
