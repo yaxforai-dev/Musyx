@@ -1279,6 +1279,92 @@ actor OnlineCatalog {
         }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
         return try await firstPlayableAudio(formats, hadCipheredOnly: formats.isEmpty && !allAudio.isEmpty, tag: "YT/VISIONOS")
     }
+    /// b226: petición player anónima genérica (SIN cuenta): la misma disciplina que la vía VISIONOS —
+    /// una petición, validación del enlace y visitor anónimo compartido solo si hace falta.
+    private func guestAudio(_ id: String, userAgent: String, clientName: String, clientVersion: String, client: [String: Any], embed: Bool, tag: String) async throws -> URL {
+        let hadVisitor = visitorCache != nil
+        let pending: Task<String?, Never>? = hadVisitor ? nil : Task { await self.sharedVisitor() }
+        do {
+            return try await guestPlayer(id: id, userAgent: userAgent, clientName: clientName, clientVersion: clientVersion, client: client, embed: embed, visitor: visitorCache, tag: tag)
+        } catch {
+            try Task.checkCancellation()
+            if let pending { _ = await pending.value }
+            guard !hadVisitor, let visitor = visitorCache else { throw error }
+            return try await guestPlayer(id: id, userAgent: userAgent, clientName: clientName, clientVersion: clientVersion, client: client, embed: embed, visitor: visitor, tag: tag)
+        }
+    }
+    private func guestPlayer(id: String, userAgent: String, clientName: String, clientVersion: String, client base: [String: Any], embed: Bool, visitor: String?, tag: String) async throws -> URL {
+        try Task.checkCancellation()
+        var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(clientName, forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue(clientVersion, forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        if let visitor { request.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id") }
+        var client = base
+        if let visitor { client["visitorData"] = visitor }
+        var context: [String: Any] = ["client": client]
+        if embed { context["thirdParty"] = ["embedUrl": "https://www.youtube.com/"] }
+        let body: [String: Any] = ["context": context,
+                                  "videoId": id, "contentCheckOk": true, "racyCheckOk": true]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw OnlineFailure.message(tag + "/PLAYER: HTTP " + String((response as? HTTPURLResponse)?.statusCode ?? 0))
+        }
+        guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            throw OnlineFailure.message(tag + "/JSON: respuesta inválida")
+        }
+        let playability = object["playabilityStatus"] as? [String: Any]
+        guard playability?["status"] as? String == "OK" else {
+            throw OnlineFailure.message(tag + "/PLAYER: " + (playability?["status"] as? String ?? "sin estado") + " - " + (playability?["reason"] as? String ?? "sin motivo"))
+        }
+        if let details = object["videoDetails"] as? [String: Any], let text = details["lengthSeconds"] as? String, let length = Double(text), length > 0 { lengthCache[id] = length }
+        let streaming = object["streamingData"] as? [String: Any]
+        let allAudio = (streaming?["adaptiveFormats"] as? [[String: Any]] ?? []).filter {
+            ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") && $0["drmFamilies"] == nil
+        }
+        let formats = allAudio.filter {
+            let audio = $0["audioTrack"] as? [String: Any]
+            return $0["url"] is String && audio?["audioIsDefault"] as? Bool != false
+        }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
+        return try await firstPlayableAudio(formats, hadCipheredOnly: formats.isEmpty && !allAudio.isEmpty, tag: tag)
+    }
+    /// b226: vía TV — el cliente de las teles (TVHTML5_SIMPLY_EMBEDDED_PLAYER), anónimo.
+    private func tvAudio(_ id: String) async throws -> URL {
+        let userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 120.0.0.0 TV Safari/537.36"
+        let client: [String: Any] = ["clientName": "TVHTML5_SIMPLY_EMBEDDED_PLAYER", "clientVersion": "1.0", "clientScreen": "EMBED", "hl": "es", "gl": "ES"]
+        return try await guestAudio(id, userAgent: userAgent, clientName: "85", clientVersion: "1.0", client: client, embed: true, tag: "YT/TV")
+    }
+    /// b226: vía Quest — el cliente Android VR de YouTube, anónimo.
+    private func androidVrAudio(_ id: String) async throws -> URL {
+        let userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        let client: [String: Any] = ["clientName": "ANDROID_VR", "clientVersion": "1.61.48", "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32, "hl": "es", "gl": "ES"]
+        return try await guestAudio(id, userAgent: userAgent, clientName: "28", clientVersion: "1.61.48", client: client, embed: false, tag: "YT/ANDROID_VR")
+    }
+    /// b226: último respaldo — instancias abiertas de Piped. La instancia resuelve desde sus
+    /// servidores y devuelve el enlace de audio; sin cuenta por ningún lado.
+    private func pipedAudio(_ id: String) async throws -> URL {
+        let instances = ["https://pipedapi.kavin.rocks", "https://api.piped.private.coffee", "https://pipedapi.reallyaweso.me"]
+        var last = "sin instancia disponible"
+        for base in instances {
+            do {
+                var request = URLRequest(url: URL(string: base + "/streams/" + id)!)
+                request.timeoutInterval = 8
+                let (bytes, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      let audios = object["audioStreams"] as? [[String: Any]] else { last = base + ": respuesta inválida"; continue }
+                let m4a = audios.filter { ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
+                guard let text = m4a.first?["url"] as? String, let url = URL(string: text) else { last = base + ": sin audio m4a"; continue }
+                return url
+            } catch { last = base + ": " + error.localizedDescription }
+        }
+        throw OnlineFailure.message("PIPED: " + last)
+    }
     nonisolated static func diagnostic(_ error: Error) -> String {
         let value = error as NSError
         var message = value.localizedDescription + " [" + value.domain + "/" + String(value.code) + "]"
@@ -1325,6 +1411,9 @@ actor OnlineCatalog {
     private enum AudioRung: String, CaseIterable {
         case musicDirect = "YT/MUSIC"
         case visionDirect = "YT/VISIONOS"
+        case tvDirect = "YT/TV"
+        case androidVrDirect = "YT/ANDROID_VR"
+        case piped = "PIPED"
         case ytMusicKit = "YT/MUSIC/KIT"
     }
     private var lastWorkingRung: AudioRung?
@@ -1408,6 +1497,20 @@ actor OnlineCatalog {
             // revisadas hoy (Liner y Skipii, 2 nov 2026) lo usan porque sirve enlaces de audio
             // completos sin el token de verificación que exigen los clientes de iOS/Android.
             return try await visionAudio(id)
+        case .tvDirect:
+            // b226 (bot-gate, su captura LOGIN_REQUIRED): cliente de las teles (TVHTML5_SIMPLY_EMBEDDED_PLAYER),
+            // el que usa yt-dlp cuando los clientes de iOS/Music piden iniciar sesión. Anónimo: SIN
+            // cuenta, SIN cookies de cuenta, como toda la app.
+            return try await tvAudio(id)
+        case .androidVrDirect:
+            // b226: cliente de las gafas Quest (ANDROID_VR), otra vía anónima clásica que suele seguir
+            // dando enlaces directos cuando el bot-gate cierra a los clientes de móvil.
+            return try await androidVrAudio(id)
+        case .piped:
+            // b226: último respaldo sin cuenta — instancias abiertas de Piped resuelven el audio desde
+            // SUS servidores, así la IP de él no pasa por el bot-gate. Frágil (van y vienen), por eso
+            // va después de las vías directas.
+            return try await pipedAudio(id)
         case .ytMusicKit:
             // Respaldo: YouTubeKit con clientes de YouTube Music (IOS_MUSIC / ANDROID_MUSIC) y
             // descifrado local de firmas. Cuesta más viajes (página de vídeo + JS del reproductor),
