@@ -13,6 +13,7 @@ import AVKit
 import YouTubeKit
 import JavaScriptCore
 import CryptoKit
+import WebKit
 
 enum OnlineSource: String, Codable, CaseIterable, Sendable { case youtube = "YouTube"; case audius = "Audius"; case podcast = "Podcast" }
 struct OnlineTrack: Identifiable, Codable, Equatable, Sendable {
@@ -2546,6 +2547,90 @@ actor OnlineCatalog {
         let client: [String: Any] = ["clientName": "ANDROID_VR", "clientVersion": "1.61.48", "deviceMake": "Oculus", "deviceModel": "Quest 3", "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32, "hl": "es", "gl": "ES"]
         return try await guestAudio(id, userAgent: userAgent, clientName: "28", clientVersion: "1.61.48", client: client, embed: false, tag: "YT/ANDROID_VR")
     }
+    // MARK: - b228: sesión de YouTube iniciada por ÉL dentro de la app (petición suya del 9 dic)
+    /// b228: la sesión la inicia él en Ajustes > YouTube, en una vista web del sistema. La contraseña
+    /// la escribe él en la página de Google: la app NUNCA la ve, la pide ni la guarda. Lo que queda en
+    /// el iPhone son las cookies de youtube.com en el almacén web de la app (ni se suben ni se copian).
+    /// Con sesión iniciada, YouTube no pide el comprobante de no-bot: es la vía que él pidió.
+    static let webUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+    static let webClientVersion = "2.20251204.01.00"
+    /// Cabeceras de la sesión: SAPISIDHASH (firma SHA-1 del SAPISID con la hora, el esquema estándar
+    /// que usan las herramientas abiertas) + la cadena de cookies de youtube.com. nil si no hay sesión.
+    static func youTubeSessionAuth() async -> (authorization: String, cookie: String)? {
+        let store = await MainActor.run { WKWebsiteDataStore.default() }
+        let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+            store.httpCookieStore.getAllCookies { found in cont.resume(returning: found) }
+        }
+        let youtube = cookies.filter { $0.domain.contains("youtube.com") }
+        guard let sapisid = (youtube.first { $0.name == "__Secure-3PAPISID" }
+                             ?? youtube.first { $0.name == "__Secure-1PAPISID" }
+                             ?? youtube.first { $0.name == "SAPISID" })?.value, !sapisid.isEmpty else { return nil }
+        let stamp = String(Int(Date().timeIntervalSince1970))
+        let digest = Insecure.SHA1.hash(data: Data((stamp + " " + sapisid + " https://www.youtube.com").utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        let cookie = youtube.map { $0.name + "=" + $0.value }.joined(separator: "; ")
+        return ("SAPISIDHASH " + stamp + "_" + hex, cookie)
+    }
+    static func youTubeSessionActive() async -> Bool { await youTubeSessionAuth() != nil }
+    /// Cierra la sesión: borra las cookies de YouTube/Google del almacén web de la app. No toca nada más.
+    static func signOutYouTube() async {
+        let store = await MainActor.run { WKWebsiteDataStore.default() }
+        let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+            store.httpCookieStore.getAllCookies { found in cont.resume(returning: found) }
+        }
+        for cookie in cookies where cookie.domain.contains("youtube.com") || cookie.domain.contains("google.com") {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                store.httpCookieStore.delete(cookie) { cont.resume() }
+            }
+        }
+    }
+    /// b228: cliente WEB de YouTube CON su sesión (la que él inicia en Ajustes). Es la primera vía:
+    /// sin sesión falla al momento (sin red) y la cadena sigue con las vías anónimas de siempre.
+    private func webSessionAudio(_ id: String) async throws -> URL {
+        let tag = "YT/WEB+SESION"
+        guard let auth = await Self.youTubeSessionAuth() else {
+            throw OnlineFailure.message(tag + ": sin sesión — se inicia en Ajustes > YouTube (voluntaria)")
+        }
+        try Task.checkCancellation()
+        let visitor = visitorCache
+        var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(Self.webUA, forHTTPHeaderField: "User-Agent")
+        request.setValue("1", forHTTPHeaderField: "X-Youtube-Client-Name")
+        request.setValue(Self.webClientVersion, forHTTPHeaderField: "X-Youtube-Client-Version")
+        request.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue(auth.authorization, forHTTPHeaderField: "Authorization")
+        request.setValue(auth.cookie, forHTTPHeaderField: "Cookie")
+        if let visitor { request.setValue(visitor, forHTTPHeaderField: "X-Goog-Visitor-Id") }
+        var client: [String: Any] = ["clientName": "WEB", "clientVersion": Self.webClientVersion, "hl": "es", "gl": "ES"]
+        if let visitor { client["visitorData"] = visitor }
+        let body: [String: Any] = ["context": ["client": client],
+                                  "videoId": id, "contentCheckOk": true, "racyCheckOk": true]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (bytes, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw OnlineFailure.message(tag + "/PLAYER: HTTP " + String((response as? HTTPURLResponse)?.statusCode ?? 0))
+        }
+        guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+            throw OnlineFailure.message(tag + "/JSON: respuesta inválida")
+        }
+        let playability = object["playabilityStatus"] as? [String: Any]
+        guard playability?["status"] as? String == "OK" else {
+            throw OnlineFailure.message(tag + "/PLAYER: " + (playability?["status"] as? String ?? "sin estado") + " - " + (playability?["reason"] as? String ?? "sin motivo"))
+        }
+        if let details = object["videoDetails"] as? [String: Any], let text = details["lengthSeconds"] as? String, let length = Double(text), length > 0 { lengthCache[id] = length }
+        let streaming = object["streamingData"] as? [String: Any]
+        let allAudio = (streaming?["adaptiveFormats"] as? [[String: Any]] ?? []).filter {
+            ($0["mimeType"] as? String ?? "").hasPrefix("audio/mp4") && $0["drmFamilies"] == nil
+        }
+        let formats = allAudio.filter {
+            let audio = $0["audioTrack"] as? [String: Any]
+            return $0["url"] is String && audio?["audioIsDefault"] as? Bool != false
+        }.sorted { ($0["bitrate"] as? Int ?? 0) > ($1["bitrate"] as? Int ?? 0) }
+        return try await firstPlayableAudio(formats, hadCipheredOnly: formats.isEmpty && !allAudio.isEmpty, tag: tag)
+    }
     /// b226: último respaldo — instancias abiertas de Piped. La instancia resuelve desde sus
     /// servidores y devuelve el enlace de audio; sin cuenta por ningún lado.
     private func pipedAudio(_ id: String) async throws -> URL {
@@ -2662,6 +2747,7 @@ actor OnlineCatalog {
     /// uno que falla 3 veces seguidas se aparca 5 min para no pagar su timeout en cada canción.
     /// Idea genérica de tolerancia a fallos, implementación propia.
     private enum AudioRung: String, CaseIterable {
+        case webSessionDirect = "YT/WEB+SESION"
         case musicDirect = "YT/MUSIC"
         case visionDirect = "YT/VISIONOS"
         case iosPoDirect = "YT/IOS+PO"
@@ -2741,6 +2827,11 @@ actor OnlineCatalog {
     }
     private func resolve(_ rung: AudioRung, id: String) async throws -> URL {
         switch rung {
+        case .webSessionDirect:
+            // b228 (petición suya del 9 dic): si inició sesión de Google en Ajustes > YouTube, el
+            // cliente WEB con sus cookies no pasa por el comprobante de no-bot. Sin sesión falla al
+            // momento (sin red) y la cadena sigue con las vías anónimas.
+            return try await webSessionAudio(id)
         case .musicDirect:
             // 0.3.0: una petición player de YouTube Music + validación del enlace (inicio y final en
             // paralelo). Es el camino corto: sin página de vídeo ni JavaScript de por medio.

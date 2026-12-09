@@ -9,6 +9,7 @@ import PhotosUI
 import AVKit
 import MediaPlayer
 import Combine
+import WebKit
 
 /// 3.4.8: app de iPhone/iPad ejecutándose en un Mac («Diseñado para iPad»). Según Apple,
 /// ProcessInfo.isiOSAppOnMac indica que el proceso es una app de iPhone o iPad en un Mac (iOS 14+).
@@ -6040,10 +6041,20 @@ struct SettingsView: View {
     @AppStorage(YaxDJ.hueKey) private var yaxHue = 0.78
     @State private var pickingFolder = false
     @State private var folderError: String?
+#if os(iOS)
+    /// b228 (petición suya del 9 dic): sesión de YouTube que ÉL inicia dentro de la app.
+    @State private var ytSession = false
+    @State private var showYTLogin = false
+    private func refrescarSesionYT() { Task { ytSession = await OnlineCatalog.youTubeSessionActive() } }
+    private func cerrarSesionYT() { Task { await OnlineCatalog.signOutYouTube(); ytSession = await OnlineCatalog.youTubeSessionActive() } }
+#endif
     var body: some View {
         settingsPage("Ajustes") {
             seccionesNavSection
             categoriasSection
+#if os(iOS)
+            youtubeSesionSection
+#endif
             informacionSection
         }
         .onChange(of: nudgeEnabled) { _, on in if on { ListenNudge.requestPermission() } }
@@ -6388,6 +6399,34 @@ Section("Información") {
             NavigationLink { AboutView().miniPlayerInset() } label: { Label("Acerca de Musyx", systemImage: "info.circle") }.listRowBackground(Color(white: 0.11))
         }
     }
+#if os(iOS)
+    /// b228: iniciar/cerrar la sesión de Google para YouTube, SOLO si él quiere. La sesión queda en
+    /// este iPhone (cookies del almacén web de la app); la app nunca ve ni guarda su contraseña.
+    /// Sin sesión, el streaming sigue usando las vías anónimas de siempre.
+    private var youtubeSesionSection: some View {
+        Section("YouTube") {
+            HStack {
+                Label("Sesión de YouTube", systemImage: "person.crop.circle")
+                Spacer()
+                Text(ytSession ? L("Iniciada") : L("Sin sesión")).foregroundStyle(ytSession ? accent : Color.secondary)
+            }.listRowBackground(Color(white: 0.11))
+            if ytSession {
+                Button(role: .destructive) { cerrarSesionYT() } label: { Text(L("Cerrar sesión de YouTube")) }.listRowBackground(Color(white: 0.11))
+            } else {
+                Button { showYTLogin = true } label: { Label(L("Iniciar sesión con Google"), systemImage: "person.badge.key") }.listRowBackground(Color(white: 0.11))
+            }
+            Text("Voluntaria: con tu sesión iniciada YouTube deja de pedir el comprobante de no-bot y el streaming vuelve aunque las vías anónimas estén cerradas. La sesión queda solo en este iPhone; la app nunca ve tu contraseña. Puedes cerrarla aquí cuando quieras.").font(.caption).foregroundStyle(.secondary).listRowBackground(Color(white: 0.11))
+        }
+        .task { refrescarSesionYT() }
+        .sheet(isPresented: $showYTLogin, onDismiss: refrescarSesionYT) {
+            NavigationStack {
+                YouTubeLoginView { refrescarSesionYT() }
+                    .navigationTitle(L("Sesión de YouTube")).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Listo")) { showYTLogin = false } } }
+            }
+        }
+    }
+#endif
 }
 struct AboutView: View {
     /// Credits shown on the About screen. Edit this line to change the names.
@@ -6399,7 +6438,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b227").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b228").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -10201,5 +10240,28 @@ struct LyricsIdleDown: ViewModifier {
             .allowsHitTesting(!hidden)
     }
 }
+
+#if os(iOS)
+/// b228 (petición suya del 9 dic): vista web del sistema donde ÉL inicia sesión de Google para
+/// YouTube. La contraseña la escribe en la página de Google: la app nunca la ve, la pide ni la
+/// guarda. La sesión queda solo en este iPhone (cookies del almacén web de la app).
+struct YouTubeLoginView: UIViewRepresentable {
+    var onNavigate: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onNavigate: onNavigate) }
+    func makeUIView(context: Context) -> WKWebView {
+        let web = WKWebView()
+        web.navigationDelegate = context.coordinator
+        web.customUserAgent = OnlineCatalog.webUA
+        web.load(URLRequest(url: URL(string: "https://m.youtube.com")!))
+        return web
+    }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onNavigate: () -> Void
+        init(onNavigate: @escaping () -> Void) { self.onNavigate = onNavigate }
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onNavigate() }
+    }
+}
+#endif
 
 

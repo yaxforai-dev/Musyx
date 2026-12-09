@@ -1,0 +1,28 @@
+MUSYX 4.0.0 · b228
+==================
+ESCRITO, SIN COMPILAR NI PROBAR (el runner está apagado; si Xcode te marca algo, dímelo tal cual y lo corrijo en b229).
+
+QUÉ TRAE (solo esto, nada más tocado):
+- Iniciar sesión con Google para YouTube DENTRO de la app: Ajustes > YouTube > "Iniciar sesión con Google".
+  Se abre una vista web del sistema con YouTube; tú escribes tu contraseña en la página de Google.
+  La app NUNCA ve, pide ni guarda tu contraseña. La sesión queda SOLO en tu iPhone (cookies del
+  almacén web de la app; no se suben ni se copian a ningún sitio).
+- Con la sesión iniciada, el streaming la usa automáticamente (vía nueva "YT/WEB+SESION", la primera
+  que prueba): con sesión, YouTube no pide el comprobante de no-bot. Es la vía que pediste.
+- Sin sesión, todo sigue igual: la vía nueva se salta al momento y la app usa sus vías anónimas
+  de siempre (MUSIC, VISIONOS, IOS+PO, TV, ANDROID_VR, PIPED, KIT). La sesión es voluntaria.
+- En Ajustes > YouTube ves el estado (Iniciada / Sin sesión) y puedes cerrarla cuando quieras.
+
+CÓMO PROBAR:
+1. Ajustes > YouTube > "Iniciar sesión con Google" y entra con tu cuenta.
+2. Al volver, el estado debe decir "Iniciada".
+3. Pon una canción online: debería sonar por YT/WEB+SESION aunque tu IP siga bloqueada para las vías anónimas.
+
+NOTAS HONESTAS:
+- No lo he podido probar: YouTube bloquea este entorno y tu Mac (el runner) está apagada. La firma de
+  la sesión (SAPISIDHASH con SHA-1) es el esquema estándar documentado de las herramientas abiertas.
+- Posible pega conocida de cualquier app: a veces Google dice "este navegador no es seguro" en vistas
+  web integradas. Va con el identificador de Safari del iPhone para evitarlo; si aun así te sale,
+  dímelo y busco otra forma (b229).
+- Sobre b227 (la del comprobante anti-bot sin cuenta): sigue dentro, no se quita nada.
+- Versión 228 x6 y "Versión 4.0.0 beta 4 · b228" en Acerca de.
