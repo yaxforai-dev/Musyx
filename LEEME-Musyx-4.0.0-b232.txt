@@ -1,0 +1,24 @@
+MUSYX 4.0.0 · b232
+==================
+ESCRITO, SIN COMPILAR NI PROBAR (runner apagada; si Xcode marca algo, dímelo tal cual y va en b233).
+
+QUÉ ARREGLA (tu queja: el login de YouTube "te quita, te metes y se sale de la pantalla"):
+- Causa 1 (encontrada en el código): la hoja del login colgaba de una sección de la lista de Ajustes.
+  Cuando la lista se redibuja (la app actualiza cosas en segundo plano), SwiftUI cierra esa hoja él
+  solo, a mitad del login. Ahora la hoja cuelga de la raíz de la pantalla: no se cierra hasta que
+  toques "Listo".
+- Causa 2 (encontrada en el código): la vista web no tenía controlador de interfaz. El flujo de
+  Google usa ventanas emergentes (window.open) y a veces enlaces que intentan abrir otra app; sin
+  controlador esos toques se tragaban la navegación o rebotaban la página. Ahora las ventanas se
+  abren dentro de la misma vista y los enlaces ajenos se ignoran sin sacarte de la pantalla.
+
+VERIFICADO: la página de login de Google responde bien al identificador de navegador que usa la app
+(probado contra Google desde aquí: da el formulario normal, no bloqueo de "navegador no seguro").
+NO VERIFICADO: el login completo en tu iPhone (solo tú puedes hacerlo; si aun así Google te rechaza
+tras la contraseña, dime qué dice la pantalla con tus palabras).
+
+CÓMO PROBAR: Ajustes > YouTube > Iniciar sesión con Google. La hoja ya no debe cerrarse sola y el
+login debe poder terminarse; al acabar, arriba debe poner "Iniciada".
+
+NO TOCADO: todo lo demás, incluido lo de b231 (los techos de tiempo del streaming). Versión 232 x6
++ Acerca de.

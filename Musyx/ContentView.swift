@@ -6048,6 +6048,20 @@ struct SettingsView: View {
     private func refrescarSesionYT() { Task { ytSession = await OnlineCatalog.youTubeSessionActive() } }
     private func cerrarSesionYT() { Task { await OnlineCatalog.signOutYouTube(); ytSession = await OnlineCatalog.youTubeSessionActive() } }
 #endif
+#if os(iOS)
+    /// b228 (petición suya del 9 dic): iniciar/cerrar la sesión de Google para YouTube, SOLO si él quiere. La sesión queda en
+    /// este iPhone (cookies del almacén web de la app); la app nunca ve ni guarda su contraseña.
+    /// Sin sesión, el streaming sigue usando las vías anónimas de siempre.
+    /// b232: la hoja vive aquí (raíz de Ajustes) y no en la sección de la lista: con la hoja colgada de una
+    /// sección re-renderizada SwiftUI la cerraba a mitad del login («te metes y se sale de la pantalla»).
+    private var youtubeSesionSheet: some View {
+        NavigationStack {
+            YouTubeLoginView { refrescarSesionYT() }
+                .navigationTitle(L("Sesión de YouTube")).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Listo")) { showYTLogin = false } } }
+        }
+    }
+#endif
     var body: some View {
         settingsPage("Ajustes") {
             seccionesNavSection
@@ -6059,6 +6073,9 @@ struct SettingsView: View {
         }
         .onChange(of: nudgeEnabled) { _, on in if on { ListenNudge.requestPermission() } }
         .onChange(of: liveActivityOn) { _, on in if !on { NowPlayingActivity.endLiveActivitiesOnly() } }
+#if os(iOS)
+        .sheet(isPresented: $showYTLogin, onDismiss: refrescarSesionYT) { youtubeSesionSheet }
+#endif
 #if DEBUG && targetEnvironment(simulator)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("musyxDemo"))) { note in
             if note.object as? String == "settings-biblioteca" { demoDest = "biblioteca" }
@@ -6418,13 +6435,6 @@ Section("Información") {
             Text("Voluntaria: con tu sesión iniciada YouTube deja de pedir el comprobante de no-bot y el streaming vuelve aunque las vías anónimas estén cerradas. La sesión queda solo en este iPhone; la app nunca ve tu contraseña. Puedes cerrarla aquí cuando quieras.").font(.caption).foregroundStyle(.secondary).listRowBackground(Color(white: 0.11))
         }
         .task { refrescarSesionYT() }
-        .sheet(isPresented: $showYTLogin, onDismiss: refrescarSesionYT) {
-            NavigationStack {
-                YouTubeLoginView { refrescarSesionYT() }
-                    .navigationTitle(L("Sesión de YouTube")).navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Listo")) { showYTLogin = false } } }
-            }
-        }
     }
 #endif
 }
@@ -6438,7 +6448,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b231").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b232").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -10280,15 +10290,33 @@ struct YouTubeLoginView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let web = WKWebView()
         web.navigationDelegate = context.coordinator
+        // b232: sin uiDelegate, los window.open del login de Google se tragaban el toque y la página
+        // rebotaba (otra forma de «te metes y se sale de la pantalla»); y los enlaces a apps externas
+        // (esquemas no-http) intentaban navegar y fallaban. Ahora se cargan aquí mismo o se ignoran.
+        web.uiDelegate = context.coordinator
         web.customUserAgent = OnlineCatalog.webUA
         web.load(URLRequest(url: URL(string: "https://m.youtube.com")!))
         return web
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let onNavigate: () -> Void
         init(onNavigate: @escaping () -> Void) { self.onNavigate = onNavigate }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onNavigate() }
+        /// window.open / target=_blank (el flujo de Google los usa): se abren en esta misma vista.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = navigationAction.request.url, navigationAction.targetFrame == nil { webView.load(URLRequest(url: url)) }
+            return nil
+        }
+        /// Esquemas que no son web (abrir la app de YouTube, mailto, intent://...): se cancelan en
+        /// silencio para que no saquen a nadie de la pantalla ni rompan la navegación.
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let scheme = navigationAction.request.url?.scheme?.lowercased(), scheme != "http", scheme != "https", scheme != "about" {
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
     }
 }
 #endif
