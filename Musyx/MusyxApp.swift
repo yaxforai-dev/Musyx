@@ -625,11 +625,13 @@ enum DemoMode {
                     line += "\(results.count) resultados; elegido: \(track.title) — \(track.artist) [\(track.id)], \(Int(track.seconds ?? 0)) s\n"
                     try? line.write(to: log, atomically: true, encoding: .utf8)
                     library.startOnline(track, list: [track])
-                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    try? await Task.sleep(nanoseconds: 9_000_000_000)
+                    post("player")
+                    // Las descargas se lanzan justo antes de las capturas del CI (~24/27 s) para que
+                    // el indicador "Descargando ..." salga en marcha en la imagen.
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
                     library.downloadOnline(track)
                     library.downloadVideo(track)
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    post("player")
                     var waited = 0
                     while waited < 60 {
                         try? await Task.sleep(nanoseconds: 1_000_000_000); waited += 1
