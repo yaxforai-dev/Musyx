@@ -90,7 +90,7 @@ jobs:
           sleep 75
           xcrun simctl terminate "$SIM_UDID" $APP_ID || true
           sleep 2
-          for S in queue queue-history video video-viejo online settings settings-biblioteca; do
+          for S in home queue queue-history video video-viejo online settings settings-biblioteca; do
             xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen $S -noPrompt YES || true
             if [ "$S" = online ]; then sleep 24; else sleep 16; fi
             xcrun simctl io "$SIM_UDID" screenshot capturas/demo/$S-$FECHA-a.png || true

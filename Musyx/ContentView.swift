@@ -832,6 +832,10 @@ struct ContentView: View {
             }
             Spacer(minLength: 0)
         }.padding(14).frame(width: 330)
+        // b223 (punto 8): la vista previa al mantener pulsado salía TRANSPARENTE (se veía la
+        // biblioteca detrás del texto). Fondo oscuro opaco y redondeado, compartido por todas las
+        // vistas previas (canciones, álbumes, artistas, listas y tarjetas de Inicio).
+        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 20))
     }
     /// djb2 sobre UTF-8: semilla estable entre lanzamientos (el hashValue de Swift cambia en cada
     /// ejecución), para que el mix diario sea el mismo durante todo el día sin guardar nada.
@@ -1293,7 +1297,11 @@ struct ContentView: View {
                                     // asoma. Las sugerencias de streaming van INTERCALADAS en el mismo raíl con la misma
                                     // tarjeta editorial (requisito de integración conservado: no son un bloque aparte).
                                     ScrollView(.horizontal, showsIndicators: false) {
-                                        LazyHStack(alignment: .top, spacing: 14) {
+                                        // b223 (punto 9, «Para ti se ve encogido/roto»): con LazyHStack el
+                                        // containerRelativeFrame de las tarjetas mide contra el contenedor perezoso
+                                        // y salen estrechas o rotas; con HStack (pocas tarjetas, baratas) miden el
+                                        // 80 % del ancho visible del raíl, como siempre debió ser.
+                                        HStack(alignment: .top, spacing: 14) {
                                             ForEach(0..<max(cards.count, streamingIntegrated ? min(3, streamingHome.albums.count) : 0), id: \.self) { index in
                                                 if index < cards.count {
                                                     let card = cards[index]
@@ -3149,6 +3157,12 @@ private struct SongRowView: View, Equatable {
     let isCurrent: Bool
     let isPlaying: Bool
     let song: Song
+    /// b223 (punto 6, «hay que darle dos veces a favorito»): la fila es Equatable y `song` es una
+    /// COPIA vieja (la lista cachea filas), así que leer library.isFav(song) dentro del body no se
+    /// reevaluaba al pulsar la estrella: la mini estrella no salía hasta que otra cosa redibujaba la
+    /// fila. El favorito entra ahora como VALOR comparado (como isCurrent o isPlaying): al primer
+    /// toque cambia la entrada y SwiftUI redibuja SOLO esa fila.
+    let fav: Bool
     let flat: Int
     let numbered: Bool
     let selecting: Bool
@@ -3211,7 +3225,7 @@ private struct SongRowView: View, Equatable {
                         }
                         Text(song.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }; Spacer(minLength: 0)
-                    if library.isFav(song) { Image(systemName: "star.fill").foregroundStyle(accent).font(.caption).transition(.scale.combined(with: .opacity)) }
+                    if fav { Image(systemName: "star.fill").foregroundStyle(accent).font(.caption).transition(.scale.combined(with: .opacity)) }
                 }.padding(.vertical, 4).contentShape(Rectangle())
             }.buttonStyle(MusixPressStyle())
             if !selecting {
@@ -3617,7 +3631,7 @@ struct SongScreen: View {
                 // 3.0.0 Alpha 11: fila de las capturas: carátula, título y artista a la izquierda y «...» a la derecha (sin duración).
                 // 3.0.0 Beta 1 (build 62): la fila vive en SongRowView (Equatable) — ver su comentario.
                 SongRowView(library: library, cache: activeCache, artwork: library.artwork[song.id],
-                            isCurrent: song.id == library.currentID, isPlaying: library.isPlaying, song: song, flat: row.flat,
+                            isCurrent: song.id == library.currentID, isPlaying: library.isPlaying, song: song, fav: library.isFav(song), flat: row.flat,
                             numbered: numbered, selecting: selecting, isSelected: selectedIDs.contains(song.id),
                             accent: accent, playlistID: playlistID, delete: delete,
                             toggleSelection: toggleSelection, openSheet: openRowSheet)
@@ -3649,6 +3663,8 @@ struct SongScreen: View {
                             }
                             Spacer(minLength: 0)
                         }.padding(14).frame(width: 330)
+                        // b223 (punto 8): fondo oscuro opaco — la vista previa ya no es transparente.
+                        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 20))
                     }
                 }
             }
@@ -3872,6 +3888,8 @@ struct SongScreen: View {
             }
             Spacer(minLength: 0)
         }.padding(14).frame(width: 330)
+        // b223 (punto 8): fondo oscuro opaco — la vista previa ya no es transparente.
+        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 20))
     }
     /// 3.0.0 Alpha 11: reproducir/aleatorio, compartido por los botones de la lista y la nueva cabecera.
     private func playAll(shuffle: Bool) {
@@ -4134,7 +4152,7 @@ private final class SongListController: UIViewController, UITableViewDelegate {
                                 artwork: model.library.artwork[song.id],
                                 isCurrent: song.id == model.library.currentID,
                                 isPlaying: model.library.isPlaying,
-                                song: song, flat: row.flat,
+                                song: song, fav: model.library.isFav(song), flat: row.flat,
                                 numbered: model.numbered, selecting: model.selecting,
                                 isSelected: model.selectedIDs.contains(song.id),
                                 accent: model.accent, playlistID: model.playlistID, delete: model.delete,
@@ -4832,12 +4850,12 @@ struct PlayerView: View {
                                   size: (showLyrics || showQueue) ? 56 : coverSide(geo), accent: accent, visible: visible)
                             .matchedGeometryEffect(id: "playerCover", in: coverNS)
                             // b213: la carátula se oculta ANTES de poner los overlays (en b209-b212 se ocultaba también el vídeo, que es un overlay).
-                            .modifier(HideCoverForVideo(online: library.online, active: !showLyrics && !showQueue))
-                            // 4.0.0 beta 4 rehecho (punto 4): si lo que suena es un videoclip de
-                            // streaming, el VÍDEO se ve en el hueco de la carátula (mismo AVPlayer).
-                            // b209 (BUILD 11): vídeo propio importado desde Archivos: elegir ver el vídeo o la carátula parada.
+                            // b223 (punto 4): el vídeo TAMBIÉN se ve en la mini carátula con las letras o la
+                            // cola abiertas (antes desaparecía y quedaba la imagen parada). En mini (56 pt) el
+                            // videoclip va sin botón de ampliar ni mini mando; la carátula fija se oculta igual.
+                            .modifier(HideCoverForVideo(online: library.online, active: true))
                             .overlay { if visible && !showLyrics && !showQueue { LocalVideoCover(library: library, side: coverSide(geo)) } }
-                            .overlay { if !showLyrics && !showQueue { OnlineVideoOverlay(online: library.online, side: coverSide(geo), library: library) } }
+                            .overlay { OnlineVideoOverlay(online: library.online, side: (showLyrics || showQueue) ? 56 : coverSide(geo), library: library, mini: showLyrics || showQueue) }
                             .overlay { if !showLyrics && !showQueue && !library.onlineStatus.isEmpty { ProgressView().controlSize(.large).tint(.white) } }
                             // b156 (BUILD 4, punto 1): elegir vídeo o imagen en pistas de YouTube (canciones y videoclips).
                             // b210: el iconito redondo se cambia por un deslizador imagen | vídeo, arriba y centrado.
@@ -5108,8 +5126,14 @@ struct PlayerView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
 
-                    // b222: indicador de descarga visible (canción y vídeo) de la canción online que suena;
-                    // solo aparece mientras hay una descarga en marcha (petición suya: «que se vea descargando»).
+                }
+                .buttonStyle(MusixPressStyle())
+                .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 12 + safeBottom) // safeBottom: la fila de abajo no queda bajo el indicador de home
+                .frame(maxWidth: hSize == .regular ? 600 : 500).frame(maxWidth: .infinity)
+                // b223 (punto 1): el indicador de descarga FLOTA como pastilla arriba (overlay): al
+                // aparecer ya no empuja la estrella ni el menú «...» hacia arriba (petición suya: «los
+                // tres puntos se suben recargando»). Sigue viéndose igual de claro, sin mover nada.
+                .overlay(alignment: .top) {
                     if !radioMode, let onlineTrack = library.currentSong?.onlineTrack, library.online.isActive {
                         let audioP = library.downloadProgress[MusicLibrary.downloadKey(onlineTrack)]
                         let videoP = library.videoDownloadProgress[MusicLibrary.videoKey(onlineTrack)]
@@ -5117,13 +5141,13 @@ struct PlayerView: View {
                             VStack(spacing: 6) {
                                 if let audioP { DownloadProgressLine(icon: "arrow.down.circle", title: L("Descargando canción"), value: audioP, accent: accent) }
                                 if let videoP { DownloadProgressLine(icon: "film", title: L("Descargando vídeo"), value: videoP, accent: accent) }
-                            }.padding(.horizontal, 12)
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                            .padding(.top, 50 + safeTop)
                         }
                     }
                 }
-                .buttonStyle(MusixPressStyle())
-                .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 12 + safeBottom) // safeBottom: la fila de abajo no queda bajo el indicador de home
-                .frame(maxWidth: hSize == .regular ? 600 : 500).frame(maxWidth: .infinity)
             // 2.6.3: fixed layout. It only becomes scrollable when the content really does not fit (small screen, extra rows).
             // 3.0.0 alpha 2: con las letras abiertas el reproductor NO se desplaza ni se arrastra: solo se mueven las letras.
             Group {
@@ -6369,7 +6393,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b222").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b223").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

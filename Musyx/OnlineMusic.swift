@@ -1545,22 +1545,52 @@ struct OnlineVideoOverlay: View {
     let side: CGFloat
     /// b209 (BUILD 11): con la biblioteca, el vídeo ampliado lleva mini mando (-10 s, pausa, +10 s, barra).
     var library: MusicLibrary? = nil
+    /// b223 (punto 4): en la mini carátula (letras/cola abiertas) solo se ve el vídeo, sin botones.
+    var mini: Bool = false
     @State private var showFull: Bool = false
     var body: some View {
         if online.isVideoPlayback, let player = online.presentationPlayer {
             VideoClipSurface(player: player)
                 .frame(width: side, height: side * 9.0 / 16.0)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .shadow(color: .black.opacity(0.5), radius: 16, y: 8)
+                .clipShape(RoundedRectangle(cornerRadius: mini ? 8 : 10))
+                .shadow(color: .black.opacity(0.5), radius: mini ? 4 : 16, y: mini ? 2 : 8)
                 .overlay(alignment: .bottomTrailing) {
-                    Button { showFull = true } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            .padding(8).background(.black.opacity(0.55), in: Circle())
+                    if !mini {
+                        Button { showFull = true } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                                .padding(8).background(.black.opacity(0.55), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(6)
+                        .accessibilityLabel("Ampliar videoclip")
                     }
-                    .buttonStyle(.plain)
-                    .padding(6)
-                    .accessibilityLabel("Ampliar videoclip")
+                }
+                // b223 (punto 5): botones de ir atrás / adelante sobre el videoclip, como en su
+                // captura de referencia (doble triángulo blanco, esquinas redondeadas, fondo oscuro):
+                // -10 s, reproducir/pausa y +10 s. No sustituyen a nada: antes el vídeo online no
+                // tenía ningún control propio (solo la barra de progreso del reproductor).
+                .overlay(alignment: .bottom) {
+                    if !mini, let lib = library {
+                        HStack(spacing: 18) {
+                            Button { Haptics.tap(); lib.seek(to: max(0, lib.clock.elapsed - 10)) } label: {
+                                Image(systemName: "backward.fill").font(.system(size: 18, weight: .bold))
+                                    .frame(width: 46, height: 36)
+                            }.accessibilityLabel(L("Atrás 10 segundos"))
+                            Button { Haptics.tap(); lib.togglePlayback() } label: {
+                                Image(systemName: lib.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 22, weight: .bold))
+                                    .frame(width: 54, height: 40)
+                            }.accessibilityLabel(lib.isPlaying ? L("Pausar") : L("Reproducir"))
+                            Button { Haptics.tap(); lib.seek(to: lib.clock.elapsed + 10) } label: {
+                                Image(systemName: "forward.fill").font(.system(size: 18, weight: .bold))
+                                    .frame(width: 46, height: 36)
+                            }.accessibilityLabel(L("Adelante 10 segundos"))
+                        }
+                        .foregroundStyle(.white).buttonStyle(.plain)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.bottom, 8)
+                    }
                 }
                 .fullScreenCover(isPresented: $showFull) {
                     OnlineVideoFullScreen(player: player, isPresented: $showFull, library: library)
@@ -3185,6 +3215,20 @@ struct OnlineView: View {
             for list in found.prefix(3) where seenLists.insert(list.id).inserted { lists.append(list) }
         }
         playlistShelf = Array(lists.prefix(10))
+        // b223 (punto 10): si alguna lista vino SIN portada (la búsqueda no siempre la trae), se pide
+        // la página de esa lista y se usa la carátula de su primera canción, como hace su propia ficha.
+        let missing = playlistShelf.filter { $0.artworkURL == nil }
+        if !missing.isEmpty {
+            Task {
+                for list in missing.prefix(4) {
+                    guard let page = try? await catalog.playlistPage(list.id), let art = page.tracks.first?.artworkURL else { continue }
+                    if let index = playlistShelf.firstIndex(where: { $0.id == list.id }) {
+                        let old = playlistShelf[index]
+                        playlistShelf[index] = PublicPlaylist(id: old.id, title: old.title, owner: old.owner, artworkURL: art, countLabel: old.countLabel, ownerChannelID: old.ownerChannelID)
+                    }
+                }
+            }
+        }
     }
     private func search() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines); guard !text.isEmpty else { return }
@@ -3330,6 +3374,10 @@ struct PublicPlaylistScreen: View {
             tracks = (more ? tracks : []) + page.tracks.filter { seen.insert($0.id).inserted }
             continuation = page.continuation == token ? nil : page.continuation
             didLoad = true
+            // b223 (punto 3, «mejora la canción online al empezar»): al abrir una playlist pública se
+            // precargan los enlaces de las dos primeras canciones; al pulsar una, el audio arranca sin
+            // pagar la resolución (la búsqueda y las pantallas de artista ya lo hacían; aquí faltaba).
+            if !more { let warm = Array(tracks.prefix(2)); if !warm.isEmpty { Task { for track in warm { await catalog.prefetch(track) } } } }
         } catch { if !Task.isCancelled { failure = error.localizedDescription } }
     }
 }
@@ -4444,7 +4492,21 @@ struct OnlineCover: View {
         Image(systemName: "music.note").frame(maxWidth: .infinity, maxHeight: .infinity).background(accent.opacity(0.12))
     }
     @State private var remote: UIImage?
-    private var candidates: [URL] { [hiResURL, url].compactMap { $0 } }
+    private var candidates: [URL] {
+        var list = [hiResURL, url].compactMap { $0 }
+        // b223 (punto 10, «las playlists no traen su imagen»): las portadas de playlists de usuarios
+        // (googleusercontent) a veces rechazan el tamaño grande que pide la app; se prueba con
+        // tamaños menores antes de quedarse con el icono de nota.
+        if let url, url.host?.hasSuffix(".googleusercontent.com") == true {
+            let value = url.absoluteString
+            for size in ["=w256-h256-l90-rj", "=w120-h120-l90-rj"] {
+                var variant = value
+                if let range = variant.range(of: #"=w\d+-h\d+[^/]*$"#, options: .regularExpression) { variant.replaceSubrange(range, with: size) } else { variant += size }
+                if let down = URL(string: variant), down != url, !list.contains(down) { list.append(down) }
+            }
+        }
+        return list
+    }
     var body: some View {
         Group {
             if let image { Image(uiImage: image).resizable().scaledToFill() }

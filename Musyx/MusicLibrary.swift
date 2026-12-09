@@ -1794,7 +1794,8 @@ final class MusicLibrary: ObservableObject {
             }
             let videoDest = UserDefaults.standard.string(forKey: "videoDest") ?? "app"
             var destNote: String?
-            if videoDest == "files" { Self.copyToFiles(temp, title: track.title, artist: track.artist) }
+            // b223 (punto 2): si la copia a Archivos falla ahora se AVISA (antes fallaba en silencio).
+            if videoDest == "files" { destNote = Self.copyToFiles(temp, title: track.title, artist: track.artist) }
             else if videoDest == "photos", !(await Self.saveVideoToPhotos(temp)) { destNote = L("El vídeo se guardó en Musyx, pero Fotos no lo aceptó (¿permiso denegado?). Actívalo en Ajustes de iOS > Musyx > Fotos.") }
             await importFiles([temp])
             if let index = songs.lastIndex(where: { $0.isVideo == true && $0.title == track.title && $0.artist == "Archivo local" }) {
@@ -2519,6 +2520,7 @@ final class MusicLibrary: ObservableObject {
                 let song = Self.transientSong(track)
                 self.onlineSong = song; self.currentID = song.id
                 self.elapsed = 0; self.duration = track.seconds ?? 0
+                MPRemoteCommandCenter.shared().likeCommand.isActive = self.isFav(song)
             } else if let old = self.onlineSong {
                 self.artwork.removeValue(forKey: old.id)
                 self.onlineSong = nil
@@ -3741,15 +3743,18 @@ final class MusicLibrary: ObservableObject {
         }
     }
     /// Extra copy in the app's Documents folder, which iOS shows in Files > En mi iPhone > Musyx.
-    private static func copyToFiles(_ file: URL, title: String, artist: String) {
+    /// b223 (punto 2): devuelve nil si la copia salió bien o el aviso a mostrar si falló (antes un
+    /// `try?` se tragaba el error y el vídeo «descargado» no aparecía en Archivos sin explicación).
+    private static func copyToFiles(_ file: URL, title: String, artist: String) -> String? {
         migrateDownloadsCopyFolder()
         var docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Descargas Musyx", isDirectory: true)
         var scoped: URL?
+        var bookmarkFailed = false
         if let bookmark = UserDefaults.standard.data(forKey: "downloadFolderBookmark") {
             var stale = false
             if let chosen = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale), chosen.startAccessingSecurityScopedResource() {
                 scoped = chosen; docs = chosen
-            }
+            } else { bookmarkFailed = true }
         }
         defer { scoped?.stopAccessingSecurityScopedResource() }
         try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
@@ -3761,7 +3766,14 @@ final class MusicLibrary: ObservableObject {
             target = docs.appendingPathComponent(base + " (" + String(n) + ")." + file.pathExtension)
             n += 1
         }
-        try? FileManager.default.copyItem(at: file, to: target)
+        do {
+            try FileManager.default.copyItem(at: file, to: target)
+        } catch {
+            return L("El archivo se guardó en Musyx, pero no se pudo copiar a Archivos: ") + error.localizedDescription
+        }
+        // La copia salió, pero en la carpeta por defecto: la elegida en Ajustes ya no se pudo abrir.
+        if bookmarkFailed { return L("Se copió a Archivos > En mi iPhone > Musyx > Descargas Musyx: tu carpeta elegida ya no se pudo abrir. Vuelve a elegirla en Ajustes.") }
+        return nil
     }
     private func runDownload(_ track: OnlineTrack, key: String) async {
         let fileID = UUID()
@@ -3834,7 +3846,7 @@ final class MusicLibrary: ObservableObject {
             guard seconds > 0 else {
                 throw NSError(domain: "Musix", code: 23, userInfo: [NSLocalizedDescriptionKey: L("El archivo descargado está vacío o no se puede reproducir.")])
             }
-            if UserDefaults.standard.string(forKey: "downloadDest") == "both" { Self.copyToFiles(file, title: track.title, artist: track.artist) }
+            if UserDefaults.standard.string(forKey: "downloadDest") == "both" { _ = Self.copyToFiles(file, title: track.title, artist: track.artist) }
             try Task.checkCancellation()
             let existing = songs.first { $0.downloadedKey == key || ($0.onlineTrack?.id == track.id && $0.onlineTrack?.source == track.source) } ?? metadataMatch
             let songID = existing?.id ?? fileID
@@ -4606,6 +4618,7 @@ final class MusicLibrary: ObservableObject {
         if let npArtwork { info[MPMediaItemPropertyArtwork] = npArtwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        MPRemoteCommandCenter.shared().likeCommand.isActive = isFav(song)
         lastNowPlayingUpdate = position
     }
     private func toggleFromRemote() {
@@ -4661,8 +4674,21 @@ final class MusicLibrary: ObservableObject {
         [c.playCommand, c.pauseCommand, c.togglePlayPauseCommand, c.nextTrackCommand, c.previousTrackCommand, c.changePlaybackPositionCommand].forEach { $0.isEnabled = true }
         // Next/previous song buttons on the lock screen, not 15 s jumps.
         [c.skipForwardCommand, c.skipBackwardCommand, c.seekForwardCommand, c.seekBackwardCommand,
-         c.likeCommand, c.dislikeCommand, c.bookmarkCommand, c.changeRepeatModeCommand, c.changeShuffleModeCommand,
+         c.dislikeCommand, c.bookmarkCommand, c.changeRepeatModeCommand, c.changeShuffleModeCommand,
          c.changePlaybackRateCommand, c.ratingCommand].forEach { $0.isEnabled = false }
+        // b223 (punto 7): la estrella TAMBIÉN en el reproductor nativo de iOS (pantalla bloqueada y
+        // centro de control). El botón «Me gusta» del sistema marca la canción que suena como
+        // favorita con UNA pulsación, igual que la estrella de dentro de la app (si la online aún no
+        // está en la biblioteca se guarda primero, por toggleFavoriteAny). El estado relleno/vacío
+        // (isActive) se mantiene en updateNowPlaying, en el espejo online y en toggleFavorite.
+        c.likeCommand.localizedTitle = L("Favorito")
+        c.likeCommand.localizedShortTitle = L("Favorito")
+        remoteTargets.append((c.likeCommand, c.likeCommand.addTarget { [weak self] _ in
+            self?.remote { lib in
+                if let song = lib.currentSong ?? lib.onlineSong { lib.toggleFavoriteAny(song) }
+            } ?? .commandFailed
+        }))
+        c.likeCommand.isEnabled = true
     }
     /// Idempotent: Play never pauses and Pause never plays, whatever the UI believed a moment ago.
     private func remotePlay() {

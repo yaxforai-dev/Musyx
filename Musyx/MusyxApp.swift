@@ -640,6 +640,30 @@ enum DemoMode {
                         if audioDone && videoDone { break }
                     }
                     line += "RESULTADO tras \(waited) s: audio \(library.isDownloaded(track) ? "OK" : "FALLO") (aviso: \(library.errorMessage ?? "ninguno")); video \(library.isVideoDownloaded(track) ? "OK" : "FALLO") (aviso: \(library.networkNotice ?? "ninguno"))\n"
+                    // b223 (punto 6): repro de «favorito de dos toques» — se marca la online que
+                    // suena y se comprueba que el modelo lo refleja al PRIMER toque.
+                    if let song = library.onlineSong {
+                        let wasFav = library.isFav(song)
+                        library.toggleFavoriteAny(song)
+                        let nowFav = library.isFav(song)
+                        line += "FAVORITO 1 toque: \(nowFav != wasFav ? "sí" : "NO (falla el modelo)") (antes: \(wasFav), después: \(nowFav))\n"
+                    } else {
+                        line += "FAVORITO: sin canción online activa que marcar\n"
+                    }
+                    // b223 (punto 10): diagnóstico de portadas de playlists públicas con una búsqueda
+                    // real de las suyas (la IP de este sandbox no la deja pasar YouTube; el Mac sí).
+                    do {
+                        let lists = try await OnlineCatalog.shared.publicPlaylists("omar courtz mix")
+                        let withArt = lists.filter { $0.artworkURL != nil }.count
+                        line += "PLAYLISTS: \(lists.count) listas, \(withArt) con portada\n"
+                        if let art = lists.first(where: { $0.artworkURL != nil })?.artworkURL {
+                            let loaded = await CoverImageStore.shared.load(art)
+                            line += "PORTADA carga: \(loaded != nil ? "sí" : "NO")\n"
+                        }
+                    } catch {
+                        line += "PLAYLISTS fallo: \(error.localizedDescription)\n"
+                    }
+                    line += "RESULTADO: completo\n"
                 } else {
                     line += "0 resultados\nRESULTADO: sin pista que probar\n"
                 }
@@ -653,6 +677,12 @@ enum DemoMode {
         if screen == "seed" { return }
         var plain: [Song] = library.songs.filter { $0.isVideo != true && $0.title.hasPrefix("Demo ") }.sorted { $0.title < $1.title }
         if plain.isEmpty { plain = library.songs.filter { $0.isVideo != true } }
+        if screen == "home" {
+            // b223 (punto 9): captura de Inicio tal cual abre (raíl «Recomendado para ti»), sin
+            // abrir el reproductor: así el CI enseña si las tarjetas salen a su tamaño o rotas.
+            library.demoSetHistory(Array(plain.prefix(4)).map { $0.id })
+            return
+        }
         let target: Song?
         switch screen {
         case "video": target = library.songs.first(where: { $0.title == "Vídeo demo" })
