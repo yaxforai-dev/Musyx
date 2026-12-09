@@ -4645,6 +4645,23 @@ private struct PlayerSongActions<MenuContent: View>: View, Equatable {
     }
 }
 
+/// b222: línea fina de progreso de una descarga (icono, rótulo, barra y tanto por ciento).
+private struct DownloadProgressLine: View {
+    let icon: String
+    let title: String
+    let value: Double
+    let accent: Color
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).font(.caption).foregroundStyle(accent)
+            Text(title).font(.footnote).foregroundStyle(.secondary)
+            ProgressView(value: value).tint(accent)
+            Text("\(Int((value * 100).rounded()))%").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                .frame(minWidth: 38, alignment: .trailing)
+        }
+    }
+}
+
 struct PlayerView: View {
     @ObservedObject var library: MusicLibrary
     /// 3.0.0 Beta 1: el panel del reproductor queda montado aunque este cerrado (aparcado fuera de
@@ -5091,8 +5108,18 @@ struct PlayerView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
 
-                    // b220 (punto 1): quitada la fila de descargas/guardar de debajo del reproductor de
-                    // streaming (su captura): todo eso ya está en el menú «...», sección Streaming.
+                    // b222: indicador de descarga visible (canción y vídeo) de la canción online que suena;
+                    // solo aparece mientras hay una descarga en marcha (petición suya: «que se vea descargando»).
+                    if !radioMode, let onlineTrack = library.currentSong?.onlineTrack, library.online.isActive {
+                        let audioP = library.downloadProgress[MusicLibrary.downloadKey(onlineTrack)]
+                        let videoP = library.videoDownloadProgress[MusicLibrary.videoKey(onlineTrack)]
+                        if audioP != nil || videoP != nil {
+                            VStack(spacing: 6) {
+                                if let audioP { DownloadProgressLine(icon: "arrow.down.circle", title: L("Descargando canción"), value: audioP, accent: accent) }
+                                if let videoP { DownloadProgressLine(icon: "film", title: L("Descargando vídeo"), value: videoP, accent: accent) }
+                            }.padding(.horizontal, 12)
+                        }
+                    }
                 }
                 .buttonStyle(MusixPressStyle())
                 .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 12 + safeBottom) // safeBottom: la fila de abajo no queda bajo el indicador de home
@@ -5248,11 +5275,9 @@ struct PlayerView: View {
         h.combine(library.repeatMode == .off ? 0 : (library.repeatMode == .all ? 1 : 2))
         h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id)
         // b220 (punto 4): fuera `library.songs.count` (b216): al terminar una descarga o al guardar una
-        // canción cambiaba la clave y el menú «...» abierto se cerraba de golpe ("se recarga"). En su
-        // lugar solo se combina el estado de descarga de ESTA canción, para refrescar los rótulos.
-        if let t = shownSong?.onlineTrack ?? library.online.track {
-            h.combine(library.isDownloaded(t)); h.combine(library.isVideoDownloaded(t))
-        }
+        // canción cambiaba la clave y el menú «...» abierto se cerraba de golpe ("se recarga").
+        // b222: también fuera el estado de descarga de la canción (lo añadió b220 y seguía cerrando el
+        // menú al completarse una descarga); el rótulo puede quedar viejo hasta reabrir, preferible.
         return h.finalize()
     }
     @ViewBuilder private var playerMenu: some View {
@@ -6344,7 +6369,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b221").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b222").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

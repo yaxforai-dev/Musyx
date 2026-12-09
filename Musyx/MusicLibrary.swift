@@ -1660,7 +1660,15 @@ final class MusicLibrary: ObservableObject {
         #endif
     }
     /// b213: el vídeo se BAJA como archivo (trozos de 1 MB, igual que el audio) y se une en local; antes se exportaba desde la red y no bajaba nada.
-    private func setVideoProgress(_ key: String, _ value: Double) { if videoDownloadProgress[key] != nil { videoDownloadProgress[key] = value } }
+    /// b222: mismo filtro para el progreso del vídeo (ibaa par al del audio).
+    private var videoProgressLast: [String: Double] = [:]
+    private func setVideoProgress(_ key: String, _ value: Double) {
+        guard videoDownloadProgress[key] != nil else { return }
+        let last = videoProgressLast[key] ?? -1
+        guard value <= 0 || value >= 1 || abs(value - last) >= 0.02 else { return }
+        videoProgressLast[key] = value
+        videoDownloadProgress[key] = value
+    }
     private static func exportPassthrough(_ asset: AVAsset, to destination: URL, preset: String = AVAssetExportPresetPassthrough, onProgress: @escaping @Sendable (Double) -> Void) async throws {
         try? FileManager.default.removeItem(at: destination)
         guard let exporter = AVAssetExportSession(asset: asset, presetName: preset) else {
@@ -3765,7 +3773,13 @@ final class MusicLibrary: ObservableObject {
                 let accepted = await acceptDuplicate("\(track.title) parece estar ya en Canciones por título, artistas y duración. ¿Reemplazar la copia de Musyx por esta descarga?")
                 if !accepted { downloadTasks[key] = nil; downloadProgress[key] = nil; return }
             }
+            // b222: el progreso se publica como mucho cada 2 % (además del inicio y el final); antes
+            // cada trozo de 1 MB publicaba y TODA la interfaz (el reproductor entero, con el menú «...»)
+            // se redibujaba varias veces por segundo durante una descarga.
+            let gate = DownloadProgressGate()
             let progress: @Sendable (Double) -> Void = { [weak self] value in
+                guard value <= 0 || value >= 1 || abs(value - gate.last) >= 0.02 else { return }
+                gate.last = value
                 Task { @MainActor [weak self] in
                     guard let self, self.downloadTasks[key] != nil else { return }
                     self.downloadProgress[key] = value
@@ -3831,8 +3845,13 @@ final class MusicLibrary: ObservableObject {
                 config.httpCookieStorage = nil; config.httpShouldSetCookies = false
                 let session = URLSession(configuration: config)
                 defer { session.finishTasksAndInvalidate() }
-                if let (data, _) = try? await session.data(from: coverURL), let image = ArtworkImage.load(data: data),
-                   let jpeg = image.jpegData(compressionQuality: 0.85) {
+                // b222: la decodificación de la carátula fuera del hilo principal.
+                if let (data, _) = try? await session.data(from: coverURL),
+                   let packed = await Task.detached(priority: .utility) { () -> (UIImage, Data)? in
+                       guard let image = ArtworkImage.load(data: data), let jpeg = image.jpegData(compressionQuality: 0.85) else { return nil }
+                       return (image, jpeg)
+                   }.value {
+                    let image = packed.0; let jpeg = packed.1
                     let name = songID.uuidString + "-cover.jpg"
                     if (try? jpeg.write(to: directory.appendingPathComponent(name), options: .atomic)) != nil { coverName = name; coverImage = image }
                 }
@@ -5264,6 +5283,9 @@ private final class HLSDownloadBox: NSObject, AVAssetDownloadDelegate, @unchecke
         continuation = nil
     }
 }
+
+/// b222: último valor publicado de una descarga de audio (para publicar solo cada 2 %).
+private final class DownloadProgressGate: @unchecked Sendable { var last = -1.0 }
 
 #if DEBUG && targetEnvironment(simulator)
 /// b214: solo simulador y solo en Debug. Ayudas para las capturas de demostración del CI; no existen en la app que se instala en el iPhone.

@@ -1,0 +1,16 @@
+MUSYX 4.0.0 — b221 (9 dic 2026)
+
+COMPILADO EN CI (run 48350842540, commit 4ed8ebd). Comportamiento probado solo en simulador de CI.
+
+UN SOLO CAMBIO respecto a b220: la descarga de VÍDEO de YouTube.
+b220 no encontraba ningún formato descargable porque YouTube ya solo ofrece vídeo en HLS
+(listas .m3u8) para muchas pistas. b221 acepta HLS y lo descarga entero con la herramienta
+oficial de Apple (AVAssetDownloadURLSession), guardándolo como .mp4 como antes.
+
+RESULTADO REAL DE LA PRUEBA EN CI: la prueba automática de descarga sigue FALLANDO:
+"No se pudo descargar el vídeo: Error desconocido" a los 6 s. Es decir: compila y la vía
+nueva está en su sitio, pero la descarga de vídeo sigue sin completarse en el simulador de CI.
+En b222 la prueba automática también prueba la descarga de AUDIO y enseña el error real,
+para arreglar el mecanismo con datos y no a ciegas.
+
+El resto de la app es idéntico a b220 (sin tocar nada más).

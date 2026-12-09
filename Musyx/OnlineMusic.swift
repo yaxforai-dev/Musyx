@@ -1954,7 +1954,10 @@ final class OnlinePlayback: ObservableObject {
         isVideoPlayback = false
         loading = true; status = L("Buscando el audio…"); knownDuration = max(0, track.seconds ?? 0); duration = knownDuration
         // 2.6.3: the system player knows this song (title, artist, intent to play) right away, before the network answers.
-        do { let session = AVAudioSession.sharedInstance(); try session.setCategory(.playback, mode: .default); try session.setActive(true) } catch {}
+        // b222: la activación de la sesión de audio puede clavar el hilo principal justo al tocar una
+        // canción online; se hace en segundo plano y loadTask la verifica después al montar el ítem.
+        let audioSession = AVAudioSession.sharedInstance()
+        DispatchQueue.global(qos: .userInitiated).async { try? audioSession.setCategory(.playback, mode: .default); try? audioSession.setActive(true) }
         nowPlaying()
         if let url = track.artworkURL {
             artworkTask = Task { [weak self] in
@@ -1962,9 +1965,11 @@ final class OnlinePlayback: ObservableObject {
                 config.httpCookieStorage = nil; config.httpShouldSetCookies = false
                 let session = URLSession(configuration: config)
                 defer { session.finishTasksAndInvalidate() }
-                guard let (data, _) = try? await session.data(from: url), !Task.isCancelled,
-                      let self, self.track?.id == track.id, self.track?.source == track.source else { return }
-                self.cover = ArtworkImage.load(data: data); self.nowPlaying()
+                guard let (data, _) = try? await session.data(from: url), !Task.isCancelled else { return }
+                // b222: la decodificación de la carátula fuera del hilo principal.
+                let decoded = await Task.detached(priority: .utility) { ArtworkImage.load(data: data) }.value
+                guard let self, self.track?.id == track.id, self.track?.source == track.source else { return }
+                self.cover = decoded; self.nowPlaying()
             }
         }
         let visual = visualMode
@@ -2330,9 +2335,11 @@ final class OnlinePlayback: ObservableObject {
                 config.httpCookieStorage = nil; config.httpShouldSetCookies = false
                 let session = URLSession(configuration: config)
                 defer { session.finishTasksAndInvalidate() }
-                guard let (data, _) = try? await session.data(from: art), !Task.isCancelled,
-                      let self, self.track?.id == next.id, self.track?.source == next.source else { return }
-                self.cover = ArtworkImage.load(data: data); self.nowPlaying()
+                guard let (data, _) = try? await session.data(from: art), !Task.isCancelled else { return }
+                // b222: la decodificación de la carátula fuera del hilo principal.
+                let decoded = await Task.detached(priority: .utility) { ArtworkImage.load(data: data) }.value
+                guard let self, self.track?.id == next.id, self.track?.source == next.source else { return }
+                self.cover = decoded; self.nowPlaying()
             }
         }
         loading = false; status = ""

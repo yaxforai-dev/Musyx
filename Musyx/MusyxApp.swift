@@ -592,6 +592,27 @@ enum DemoMode {
             let hasVideo = library.songs.contains { $0.title == "Me at the zoo" && $0.isVideo == true }
             let line = (ok ? "OK" : "FALLO") + " tras \(waited) s; en biblioteca como vídeo: \(hasVideo); aviso: " + (library.networkNotice ?? "ninguno") + "\n"
             try? line.write(to: log, atomically: true, encoding: .utf8)
+            // b222: misma prueba real para la descarga de AUDIO (mecanismo downloadOnline), misma pista.
+            library.errorMessage = nil
+            library.downloadOnline(track)
+            var waitedAudio = 0
+            while waitedAudio < 150 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000); waitedAudio += 1
+                if library.isDownloaded(track) || library.errorMessage != nil { break }
+            }
+            let okAudio = library.isDownloaded(track)
+            let audioLine = "AUDIO: " + (okAudio ? "OK" : "FALLO") + " tras \(waitedAudio) s; aviso: " + (library.errorMessage ?? "ninguno") + "\n"
+            let previous = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
+            try? (previous + audioLine).write(to: log, atomically: true, encoding: .utf8)
+            return
+        }
+        if screen == "online" {
+            // b222: captura del reproductor con una canción ONLINE de verdad (cabecera con estrella y «...»).
+            let track = OnlineTrack(id: "jNQXAC9IVRw", source: .youtube, title: "Me at the zoo", artist: "jawed", seconds: 19, artworkURL: nil, streamURL: nil)
+            library.networkNotice = nil
+            library.startOnline(track, list: [track])
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            post("player")
             return
         }
         if screen == "seed" { return }
