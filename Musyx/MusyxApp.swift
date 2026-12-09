@@ -611,7 +611,12 @@ enum DemoMode {
             let track = OnlineTrack(id: "jNQXAC9IVRw", source: .youtube, title: "Me at the zoo", artist: "jawed", seconds: 19, artworkURL: nil, streamURL: nil)
             library.networkNotice = nil
             library.startOnline(track, list: [track])
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            // b222: tambien se ponen a bajar el audio y el video para que la captura ensene el
+            // indicador visible de descarga ("Descargando cancion/video ... %") en el reproductor.
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            library.downloadOnline(track)
+            library.downloadVideo(track)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
             post("player")
             return
         }

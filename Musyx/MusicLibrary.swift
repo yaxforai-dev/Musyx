@@ -5274,7 +5274,12 @@ private final class HLSDownloadBox: NSObject, AVAssetDownloadDelegate, @unchecke
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         session.invalidateAndCancel()
         if let error {
-            continuation?.resume(throwing: error)
+            // b222: el localizedDescription de AVFoundation a veces es solo "Error desconocido";
+            // se envuelve con dominio y codigo reales (y el error subyacente) para poder diagnosticarlo.
+            let ns = error as NSError
+            var parts = "\(ns.domain) \(ns.code)"
+            if let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError { parts += " <- \(under.domain) \(under.code)" }
+            continuation?.resume(throwing: NSError(domain: "Musix", code: 52, userInfo: [NSLocalizedDescriptionKey: "HLS \(parts)"]))
         } else if let downloadedPackage {
             continuation?.resume(returning: downloadedPackage)
         } else {
