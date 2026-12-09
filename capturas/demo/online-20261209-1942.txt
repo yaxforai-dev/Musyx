@@ -1,0 +1,2 @@
+BUSQUEDA: 39 resultados; elegido: Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film — Blender [aqz-KE-bpKQ], 635 s
+RESULTADO tras 7 s: audio OK (aviso: ninguno); video FALLO (aviso: No se pudo descargar el vídeo: HLS NSURLErrorDomain -1)
