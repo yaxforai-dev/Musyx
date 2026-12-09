@@ -26,6 +26,9 @@ struct OnlineTrack: Identifiable, Codable, Equatable, Sendable {
     var streamURL: URL?
     var channelID: String? = nil
     var officialArtist: Bool? = nil
+    /// b233 (punto 10): la carátula que no falla nunca para pistas de YouTube (la del propio vídeo
+    /// en i.ytimg.com). Se usa solo como último recurso si la miniatura de YouTube Music no carga.
+    var ytThumbFallback: URL? { source == .youtube ? URL(string: "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg") : nil }
     /// 3.4.9: true SOLO si YouTube Music lo devolvió como «canción» (musicVideoType ATV, pista de audio). Nunca se deduce del título.
     var isSong: Bool? = nil
     /// 4.0.0 build 3: true SOLO si YouTube Music marcó la pista con su insignia «E» (MUSIC_EXPLICIT_BADGE). Nunca se deduce del título.
@@ -4254,7 +4257,7 @@ struct OnlineView: View {
     private func quickTile(_ track: OnlineTrack) -> some View {
         Button { Haptics.tap(); library.startOnline(track, list: recommendationTracks) } label: {
             HStack(spacing: 10) {
-                OnlineCover(url: track.artworkURL, image: nil, size: 52, accent: accent)
+                OnlineCover(url: track.artworkURL, image: nil, size: 52, accent: accent, fallbackURL: track.ytThumbFallback)
                 explicitTitle(track).font(.footnote.weight(.semibold)).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
             }
@@ -4578,7 +4581,7 @@ struct OnlineView: View {
                 ForEach(tracks) { track in
                     Button { Haptics.tap(); library.startOnline(track, list: tracks) } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent)
+                            OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent, fallbackURL: track.ytThumbFallback)
                             explicitTitle(track).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2).frame(height: 42, alignment: .top)
                             Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }.frame(width: 150, alignment: .leading)
@@ -4772,7 +4775,7 @@ struct PublicPlaylistScreen: View {
     var body: some View {
         List {
             VStack(alignment: .leading, spacing: 14) {
-                StreamingHero(artworkURL: playlist.artworkURL ?? tracks.first?.artworkURL, name: playlist.title, title: playlist.title, subtitle: playlist.owner, accent: accent, round: false, canPlay: !tracks.isEmpty) {
+                StreamingHero(artworkURL: playlist.artworkURL ?? tracks.first?.artworkURL, name: playlist.title, title: playlist.title, subtitle: playlist.owner, accent: accent, round: false, canPlay: !tracks.isEmpty, fallbackURL: tracks.first?.ytThumbFallback) {
                     if let first = tracks.first { library.startOnline(first, list: tracks) }
                 }
                 Button("Guardar playlist en Biblioteca", systemImage: "plus.circle") {
@@ -5076,7 +5079,7 @@ struct ArtistAlbumScreen: View {
                     HStack(spacing: 14) {
                         Text(String(index + 1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 24)
                         // 0.5.4: carátula por canción (la del álbum si la fila no trae propia, ver youtubeAlbumTracks).
-                        OnlineCover(url: track.artworkURL, image: nil, size: 40, accent: accent)
+                        OnlineCover(url: track.artworkURL, image: nil, size: 40, accent: accent, fallbackURL: track.ytThumbFallback)
                         // 0.6.3 (petición suya, punto 3): la E automática también en estas listas.
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) { Text(track.title).foregroundStyle(.primary); ExplicitBadge(title: track.title, artist: track.artist, known: track.explicit) }
@@ -5940,6 +5943,10 @@ struct OnlineCover: View {
         Image(systemName: "music.note").frame(maxWidth: .infinity, maxHeight: .infinity).background(accent.opacity(0.12))
     }
     @State private var remote: UIImage?
+    /// b233 (punto 10, «portadas en playlists online sigue igual»): la miniatura firmada de YouTube
+    /// Music (lh3.googleusercontent) puede fallar o caducar; para pistas de YouTube se añade al final
+    /// la carátula del vídeo en i.ytimg.com, que sirve siempre (verificado: hq/maxres/mq 200 OK).
+    var fallbackURL: URL? = nil
     private var candidates: [URL] {
         var list = [hiResURL, url].compactMap { $0 }
         // b223 (punto 10, «las playlists no traen su imagen»): las portadas de playlists de usuarios
@@ -5953,6 +5960,7 @@ struct OnlineCover: View {
                 if let down = URL(string: variant), down != url, !list.contains(down) { list.append(down) }
             }
         }
+        if let fallbackURL, !list.contains(fallbackURL) { list.append(fallbackURL) }
         return list
     }
     var body: some View {
@@ -5983,7 +5991,11 @@ func onlineTime(_ value: Double) -> String {
 }
 
 struct OnlineRow: View {
-    @ObservedObject var library: MusicLibrary
+    /// b233 (causa de «los tres puntos se recargan»): la fila ya NO observa la biblioteca entera.
+    /// Antes cada publicación (progreso de descargas, canciones, avisos) redibujaba la fila y
+    /// reconstruía el menú «...»: el menú abierto parpadeaba o se cerraba. Solo se observa el
+    /// reproductor online (lo que la fila enseña de verdad) y el menú va aislado y equatable.
+    let library: MusicLibrary
     @ObservedObject var playback: OnlinePlayback
     let track: OnlineTrack
     let results: [OnlineTrack]
@@ -5993,7 +6005,15 @@ struct OnlineRow: View {
         HStack(spacing: 8) {
             Button { Haptics.tap(); library.startOnline(track, list: results) } label: {
                 HStack(spacing: 12) {
-                    OnlineCover(url: track.artworkURL, image: isCurrent ? playback.cover : nil, size: 52, accent: accent, loading: isCurrent && playback.loading)
+                    OnlineCover(url: track.artworkURL, image: isCurrent ? playback.cover : nil, size: 52, accent: accent, loading: isCurrent && playback.loading, fallbackURL: track.ytThumbFallback)
+                        // b233: el indicador de «sonando» va SOBRE la carátula (como las filas de
+                        // Biblioteca): al aparecer o quitarse ya no empuja los «...» del final.
+                        .overlay(alignment: .bottomLeading) {
+                            if isCurrent && !playback.loading {
+                                PlayingBars(isPlaying: playback.isPlaying, accent: accent)
+                                    .padding(2).background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6)).padding(3)
+                            }
+                        }
                     VStack(alignment: .leading, spacing: 3) {
                         explicitTitle(track).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
                         // b225 (causa real de «los tres puntos se suben recargando»): la línea extra de
@@ -6007,19 +6027,30 @@ struct OnlineRow: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    if isCurrent && !playback.loading { Image(systemName: playback.isPlaying ? "waveform" : "pause.fill").foregroundStyle(accent) }
                 }.contentShape(Rectangle())
             }.buttonStyle(MusixPressStyle())
-            Menu { StreamingTrackActions(library: library, track: track) } label: {
-                Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary).frame(width: 36, height: 44).contentShape(Rectangle())
-            }.accessibilityLabel(L("Más opciones de la canción"))
+            OnlineRowMenu(library: library, track: track).equatable()
         }.padding(.vertical, 4)
             .contextMenu { StreamingTrackActions(library: library, track: track) }
     }
 }
 
+/// b233: el «...» de la fila online, aislado. Equatable y sin observar nada: los redibujos de la
+/// fila (cargando, pausa, portada) ya no reconstruyen el menú, y el menú abierto no se recarga.
+struct OnlineRowMenu: View, Equatable {
+    let library: MusicLibrary
+    let track: OnlineTrack
+    static func == (a: OnlineRowMenu, b: OnlineRowMenu) -> Bool { a.track == b.track && a.library === b.library }
+    var body: some View {
+        Menu { StreamingTrackActions(library: library, track: track) } label: {
+            Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary).frame(width: 36, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel(L("Más opciones de la canción"))
+    }
+}
+
 struct AddToPlaylistMenu: View {
-    @ObservedObject var library: MusicLibrary
+    /// b233: referencia plana (sin observar), igual que StreamingTrackActions: menú estable.
+    let library: MusicLibrary
     let track: OnlineTrack
     var body: some View {
         Menu {
@@ -6153,7 +6184,7 @@ struct OnlineNowCard: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                OnlineCover(url: track.artworkURL, image: playback.cover, size: 48, accent: accent, loading: playback.loading)
+                OnlineCover(url: track.artworkURL, image: playback.cover, size: 48, accent: accent, loading: playback.loading, fallbackURL: track.ytThumbFallback)
                 VStack(alignment: .leading, spacing: 3) {
                     // 0.6.3 (petición suya, punto 3): la E automática junto al título también aquí.
                     HStack(spacing: 6) { Text(track.title).font(.subheadline.bold()).lineLimit(1); ExplicitBadge(title: track.title, artist: track.artist, known: track.explicit) }
@@ -6778,7 +6809,10 @@ struct SavedStreamingShelf: View {
     }
 }
 struct StreamingTrackActions: View {
-    @ObservedObject var library: MusicLibrary
+    /// b233: referencia plana (sin observar): el menú abierto ya no se redibuja con cada
+    /// publicación de la biblioteca (progreso de descargas, canciones) — antes «se recargaba».
+    /// Las acciones siguen actuando sobre la biblioteca viva igual que antes.
+    let library: MusicLibrary
     let track: OnlineTrack
     private var saved: Song? { library.songs.first { $0.onlineTrack?.id == track.id && $0.onlineTrack?.source == track.source } }
     var body: some View {
@@ -6787,8 +6821,10 @@ struct StreamingTrackActions: View {
             Label(BiblioPins.contains(MainActor.assumeIsolated { BiblioPins.songPin(track: track) }) ? L("Dejar de fijar canción") : L("Fijar canción"), systemImage: "pin")
         }
         Button(saved?.favorite == true ? "Quitar de favoritos" : "Favorito", systemImage: saved?.favorite == true ? "star.fill" : "star") {
-            library.saveOnline(track, checkDuplicates: false)
-            if let song = library.songs.first(where: { $0.onlineTrack?.id == track.id && $0.onlineTrack?.source == track.source }) { library.toggleFavorite(song) }
+            // b233 (punto 6): un solo camino, el del reproductor: guarda si falta (o encuentra el
+            // duplicado descargado) y marca ESA copia — antes, con un duplicado sin referencia online,
+            // el primer toque se perdía y hacían falta dos.
+            library.toggleFavoriteAny(MusicLibrary.transientSong(track))
         }
         AddToPlaylistMenu(library: library, track: track)
     }
@@ -7006,7 +7042,7 @@ struct HomeSongPages: View {
     private func onlineCard(_ track: OnlineTrack) -> some View {
         Button { Haptics.tap(); library.startOnline(track, list: online); openPlayer() } label: {
             VStack(alignment: .leading, spacing: 6) {
-                OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent)
+                OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent, fallbackURL: track.ytThumbFallback)
                     .overlay(alignment: .bottomTrailing) {
                         Image(systemName: "play.fill").font(.callout.weight(.bold)).foregroundStyle(.black)
                             .frame(width: 40, height: 40).background(accent, in: Circle()).padding(8)
@@ -7955,13 +7991,15 @@ struct StreamingHero: View {
     let accent: Color
     let round: Bool
     let canPlay: Bool
+    /// b233 (punto 10): último recurso de carátula (p. ej. la del primer vídeo de la playlist).
+    var fallbackURL: URL? = nil
     let onPlay: () -> Void
     var body: some View {
         VStack(spacing: 12) {
             if round {
                 ArtistAvatar(name: name, url: artworkURL, size: 170, accent: accent)
             } else {
-                OnlineCover(url: artworkURL, image: nil, size: 220, accent: accent).shadow(color: .black.opacity(0.5), radius: 14, y: 8)
+                OnlineCover(url: artworkURL, image: nil, size: 220, accent: accent, fallbackURL: fallbackURL).shadow(color: .black.opacity(0.5), radius: 14, y: 8)
             }
             Text(title).font(.musixSerif(.largeTitle, .bold)).multilineTextAlignment(.center).lineLimit(3)
             if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
@@ -8094,7 +8132,7 @@ struct StreamingGenreScreen: View {
             ForEach(tracks) { track in
                 Button { Haptics.select(); library.startOnline(track, list: tracks); openPlayer() } label: {
                     HStack(spacing: 12) {
-                        OnlineCover(url: track.artworkURL, image: nil, size: 52, accent: accent)
+                        OnlineCover(url: track.artworkURL, image: nil, size: 52, accent: accent, fallbackURL: track.ytThumbFallback)
                         VStack(alignment: .leading, spacing: 3) {
                             explicitTitle(track).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                             Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -8985,7 +9023,7 @@ struct AMSongColumns: View {
                             HStack(spacing: 12) {
                                 Button { Haptics.select(); library.startOnline(track, list: tracks); openPlayer() } label: {
                                     HStack(spacing: 12) {
-                                        OnlineCover(url: track.artworkURL, image: nil, size: 48, accent: accent).clipShape(RoundedRectangle(cornerRadius: 5))
+                                        OnlineCover(url: track.artworkURL, image: nil, size: 48, accent: accent, fallbackURL: track.ytThumbFallback).clipShape(RoundedRectangle(cornerRadius: 5))
                                         VStack(alignment: .leading, spacing: 2) {
                                             explicitTitle(track).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
                                             Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)

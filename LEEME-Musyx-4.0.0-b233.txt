@@ -1,0 +1,33 @@
+MUSYX 4.0.0 · b233
+==================
+ESCRITO, SIN COMPILAR NI PROBAR (runner apagada; si Xcode marca algo, dímelo tal cual y va en b234).
+
+LOS TRES PUNTOS (tu grito: «siguen recargándose») — causa encontrada en el código, esta vez distinta:
+- La fila online observaba TODA la biblioteca y el menú «...» se reconstruía con cada publicación
+  (progreso de descargas, canciones, avisos): el menú abierto parpadeaba o se cerraba. Ahora el menú
+  va aislado en una vista propia equatable y sin observar nada: la fila puede redibujarse y el menú
+  no se entera.
+- El icono de «sonando» (ondas/pausa) aparecía y desaparecía AL LADO de los puntos y los empujaba.
+  Ahora va SOBRE la carátula, como en las filas de Biblioteca: los puntos no se mueven nunca.
+- El «Favorito» del menú online usaba otro camino que podía perder el primer toque (con un duplicado
+  descargado): ahora usa el mismo camino del reproductor, 1 toque. (El arreglo de la mini estrella de
+  la b225 llegó DESPUÉS de tu lista: revísalo en esta build.)
+
+PUNTO 10 (portadas en playlists online): la miniatura firmada de YouTube Music (lh3.googleusercontent)
+puede fallar o caducar. Ahora, si no carga, se usa la carátula del propio vídeo en i.ytimg.com, que
+sirve siempre (VERIFICADO desde aquí: hqdefault/maxres/mqdefault responden 200 OK). Aplicado a filas,
+cabecera de playlist, buscador, estantes, mini reproductor y referencias guardadas.
+
+PUNTO 2 (vídeo a la carpeta de Ajustes): la carpeta que eliges en Ajustes > Descargas («En la app y en
+Archivos») valía solo para el audio; los vídeos solo se copiaban si cambiabas OTRO selector aparte.
+Ahora la carpeta elegida vale para los vídeos también. Si la copia falla, la app avisa (igual que antes).
+
+VERIFICADO: llaves balanceadas en los 3 ficheros tocados (OnlineMusic, ContentView, MusicLibrary),
+versión 233 ×6 + Acerca de, i.ytimg responde 200. NO VERIFICADO: compilar (runner apagada) y el
+resultado en tu iPhone — la descarga de vídeo HLS solo se prueba en iPhone real.
+
+CÓMO PROBAR: abre una playlist online (las portadas deben salir), pon una canción y abre los «...»
+de cualquier fila mientras suena (no deben moverse ni el menú cerrarse), marca Favorito desde el menú
+de una fila (1 toque), y descarga un vídeo teniendo carpeta elegida en Ajustes (debe aparecer allí).
+
+NO TOCADO: todo lo demás. El remodel va DESPUÉS de esta, cuando des el OK.

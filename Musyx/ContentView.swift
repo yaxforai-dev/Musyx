@@ -693,7 +693,7 @@ struct ContentView: View {
                     ForEach(list) { song in
                         Button { Haptics.select(); library.requestPlay(song, in: list); openPlayer() } label: {
                             HStack(spacing: 10) {
-                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 52, accent: accent)
+                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 52, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                                 explicitTitle(song).font(.footnote.weight(.semibold)).foregroundStyle(.primary).lineLimit(2)
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 0)
@@ -1699,14 +1699,14 @@ struct ContentView: View {
                     Button { Haptics.select(); library.requestPlay(song, in: [song]); openPlayer() } label: {
                         pinTileBody(song.displayTitle) {
                             if let image = library.artwork[song.id] { CoverView(image: image, size: 110, accent: accent, round: false) }
-                            else { OnlineCover(url: song.onlineTrack?.artworkURL, image: nil, size: 110, accent: accent) }
+                            else { OnlineCover(url: song.onlineTrack?.artworkURL, image: nil, size: 110, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback) }
                         }
                     }.buttonStyle(MusixPressStyle()).disabled(editPins)
                 }
             } else if pin.value.hasPrefix("o:"), let track: OnlineTrack = BiblioPins.decode(String(pin.value.dropFirst(2))) {
                 pinWrap(pin) {
                     Button { Haptics.select(); library.startOnline(track, list: [track]); openPlayer() } label: {
-                        pinTileBody(track.title) { OnlineCover(url: track.artworkURL, image: nil, size: 110, accent: accent) }
+                        pinTileBody(track.title) { OnlineCover(url: track.artworkURL, image: nil, size: 110, accent: accent, fallbackURL: track.ytThumbFallback) }
                     }.buttonStyle(MusixPressStyle()).disabled(editPins)
                 }
             }
@@ -3214,7 +3214,7 @@ private struct SongRowView: View, Equatable {
                     }
                     // 0.5.7 («streaming guardado en biblioteca sin carátula»): una referencia online
                     // no tiene arte local; la fila cae a su carátula online (como la cola desde 0.5.4).
-                    OnlineCover(url: song.onlineTrack?.artworkURL, image: artwork, size: 52, accent: accent)
+                    OnlineCover(url: song.onlineTrack?.artworkURL, image: artwork, size: 52, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                         // 3.0.0 Alpha 11.6: las barras de «sonando» van DENTRO de la caratula, abajo a la
                         // izquierda, como en la fila sonando de la referencia (antes al final de la fila).
                         .overlay(alignment: .bottomLeading) {
@@ -5489,7 +5489,7 @@ struct PlayerView: View {
                 HStack(spacing: 12) {
                     // 0.5.4 («las carátulas en la cola de las online no van»): las referencias online
                     // no tienen arte local en library.artwork; se usa su carátula web si falta.
-                    OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 48, accent: accent)
+                    OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 48, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                     VStack(alignment: .leading, spacing: 2) {
                         explicitTitle(song).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                         Text(song.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -5539,7 +5539,7 @@ struct PlayerView: View {
                     ForEach(history) { song in
                         Button { Haptics.tap(); library.requestPlay(song) } label: {
                             HStack(spacing: 12) {
-                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 44, accent: accent)
+                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 44, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                                 VStack(alignment: .leading, spacing: 2) {
                                     explicitTitle(song).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                     Text(song.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -5584,7 +5584,7 @@ struct PlayerView: View {
                     ForEach(library.forwardSongs) { song in
                         Button { Haptics.tap(); library.requestPlay(song) } label: {
                             HStack(spacing: 12) {
-                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 40, accent: accent)
+                                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 40, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                                 VStack(alignment: .leading, spacing: 2) {
                                     explicitTitle(song).font(.subheadline).foregroundStyle(.primary).lineLimit(1)
                                     Text(song.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -5682,7 +5682,7 @@ struct PlayerView: View {
     private func queueCurrentRow(_ song: Song) -> some View {
         HStack(spacing: 12) {
             Button { withAnimation(reduceMotion ? nil : Self.coverCornerAnim) { showQueue = false } } label: {
-                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 56, accent: accent)
+                OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 56, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
             }.accessibilityLabel(L("Ocultar cola"))
             VStack(alignment: .leading, spacing: 3) {
                 explicitTitle(song).font(.system(.headline, weight: .bold)).lineLimit(1)
@@ -6208,7 +6208,7 @@ struct SettingsView: View {
                 Text(L("En Musyx y en Fotos")).tag("photos")
                 #endif
             }.listRowBackground(Color(white: 0.11))
-            Text(L("Los vídeos que descargas del streaming siempre quedan dentro de Musyx (para el botón Vídeo/Imagen y el mini mando). Con «Archivos» además se copia a la misma carpeta que las descargas de audio (la que eliges arriba, o Archivos > En mi iPhone > Musyx > Descargas Musyx). Con «Fotos» además se guarda en tu carrete (iOS pide permiso solo para añadir). Los vídeos que importas tú desde Archivos no se copian: ya están donde los pusiste."))
+            Text(L("Los vídeos que descargas del streaming siempre quedan dentro de Musyx (para el botón Vídeo/Imagen y el mini mando). Con «Archivos» además se copia a la misma carpeta que las descargas de audio (la que eliges arriba, o Archivos > En mi iPhone > Musyx > Descargas Musyx); si arriba ya elegiste «En la app y en Archivos», los vídeos van a esa carpeta aunque aquí dejes «Solo en Musyx». Con «Fotos» además se guarda en tu carrete (iOS pide permiso solo para añadir). Si la copia falla, la app avisa. Los vídeos que importas tú desde Archivos no se copian: ya están donde los pusiste."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -6448,7 +6448,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b232").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b233").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -8403,7 +8403,7 @@ struct CarModeView: View {
                 ForEach(library.queuedSongs) { song in
                     Button { Haptics.tap(); library.requestPlay(song); showQueue = false } label: {
                         HStack(spacing: 12) {
-                            OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 48, accent: accent)
+                            OnlineCover(url: song.onlineTrack?.artworkURL, image: library.artwork[song.id], size: 48, accent: accent, fallbackURL: song.onlineTrack?.ytThumbFallback)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(song.displayTitle).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text(song.displayArtist).font(.caption).foregroundStyle(.secondary).lineLimit(1)

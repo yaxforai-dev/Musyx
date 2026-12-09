@@ -1795,7 +1795,11 @@ final class MusicLibrary: ObservableObject {
             let videoDest = UserDefaults.standard.string(forKey: "videoDest") ?? "app"
             var destNote: String?
             // b223 (punto 2): si la copia a Archivos falla ahora se AVISA (antes fallaba en silencio).
-            if videoDest == "files" { destNote = Self.copyToFiles(temp, title: track.title, artist: track.artist) }
+            // b233 (punto 2, «el vídeo no llega a la carpeta de Ajustes»): la carpeta que él elige en
+            // Ajustes > Descargas («En la app y en Archivos») vale también para los vídeos aunque el
+            // selector de Vídeos siga en «Solo en Musyx» — espera UNA carpeta para todas las descargas.
+            let audioCopies = UserDefaults.standard.string(forKey: "downloadDest") == "both"
+            if videoDest == "files" || (videoDest == "app" && audioCopies) { destNote = Self.copyToFiles(temp, title: track.title, artist: track.artist) }
             else if videoDest == "photos", !(await Self.saveVideoToPhotos(temp)) { destNote = L("El vídeo se guardó en Musyx, pero Fotos no lo aceptó (¿permiso denegado?). Actívalo en Ajustes de iOS > Musyx > Fotos.") }
             await importFiles([temp])
             if let index = songs.lastIndex(where: { $0.isVideo == true && $0.title == track.title && $0.artist == "Archivo local" }) {
