@@ -1707,7 +1707,7 @@ final class MusicLibrary: ObservableObject {
     }
     /// b213: deja el vídeo (con audio) en `temp`. Vía 1: descarga por trozos + unión local. Vía 2 (si la 1 falla): la exportación directa de antes.
     private func produceVideoFile(_ track: OnlineTrack, key: String, temp: URL) async throws {
-        guard let plan = await VideoStreamResolver.plan(videoID: track.id) else {
+        guard let plan = await VideoStreamResolver.plan(videoID: track.id, allowHLS: false) else {
             throw NSError(domain: "Musix", code: 41, userInfo: [NSLocalizedDescriptionKey: L("No se encontró un vídeo descargable para esta pista.")])
         }
         let partVideo = FileManager.default.temporaryDirectory.appendingPathComponent("musyx-v-" + UUID().uuidString + ".mp4")

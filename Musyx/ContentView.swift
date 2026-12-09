@@ -4606,12 +4606,16 @@ private struct PlayerSongActions<MenuContent: View>: View, Equatable {
         self.song = song; self.fav = fav; self.yaxActive = yaxActive; self.accentName = accentName
         self.effects = effects; self.pixel = pixel; self.stateKey = stateKey; self.toggleFav = toggleFav; self.menuContent = menuContent
     }
+    // b220 (punto 4): igualdad por ID de canción, no por el Song entero; si un dato de la canción
+    // cambiaba con el reloj de reproducción, el «...» se reconstruía sin parar ("se recarga").
     static func == (a: PlayerSongActions, b: PlayerSongActions) -> Bool {
-        a.song == b.song && a.fav == b.fav && a.yaxActive == b.yaxActive && a.accentName == b.accentName && a.effects == b.effects && a.pixel == b.pixel && a.stateKey == b.stateKey
+        a.song?.id == b.song?.id && a.fav == b.fav && a.yaxActive == b.yaxActive && a.accentName == b.accentName && a.effects == b.effects && a.pixel == b.pixel && a.stateKey == b.stateKey
     }
     private var accent: Color { Accent(rawValue: accentName)?.color ?? Accent.white.color }
+    // b220 (punto 5, visto en su captura): la estrella salía ENCIMA del «...» porque el cuerpo era un
+    // Group suelto (sin pila, SwiftUI apila en vertical). HStack explícito: estrella AL LADO, como antes.
     var body: some View {
-        Group {
+        HStack(spacing: 2) {
             if let song {
                 Button { toggleFav(song) } label: { starLabel }
                     .accessibilityLabel(fav ? L("Quitar favorito") : L("Añadir favorito"))
@@ -4889,9 +4893,10 @@ struct PlayerView: View {
                             // 3.0.0 Beta 1: al CERRAR las letras el fundido ya no lleva retraso; antes
                             // esperaba 0.2 s y la letra se quedaba flotando sobre la caratula y el
                             // titulo que ya habian vuelto, y parecia que se cerraba sin animacion.
-                            // b216: la SALIDA de la letra es otra, más rápida: se encoge un poco hacia arriba y se desvanece en 0,14 s (antes: solo fundido de 0,25 s).
+                            // b220 (punto 2): la SALIDA de la letra vuelve a ser solo un fundido rápido
+                            // (0,25 s), sin el encogido de b216: rápido y mucho más sutil, como pedía.
                             .transition(.asymmetric(insertion: .opacity.animation(.easeInOut(duration: 0.3).delay(0.3)),
-                                                    removal: .scale(scale: 0.94, anchor: .top).combined(with: .opacity).animation(.easeIn(duration: 0.14))))
+                                                    removal: .opacity.animation(.easeInOut(duration: 0.25))))
                     }
                     if !showQueue && !(expanded && showLyrics) { HStack(spacing: 14) {
                         if radioMode, let station = radio.station {
@@ -5086,17 +5091,8 @@ struct PlayerView: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
 
-                    if !radioMode, let onlineTrack = library.currentSong?.onlineTrack, library.online.isActive {
-                        HStack(spacing: 14) {
-                            DownloadButton(library: library, track: onlineTrack, accent: accent, size: 36)
-                            VideoDownloadButton(library: library, track: onlineTrack, accent: accent, size: 36)
-                            if !library.songs.contains(where: { $0.onlineTrack?.id == onlineTrack.id && $0.onlineTrack?.source == onlineTrack.source }) {
-                                Button { Haptics.success(); library.saveOnline(onlineTrack) } label: { Label("Guardar", systemImage: "plus") }.font(.footnote)
-                            }
-                            Spacer(minLength: 0)
-                            Button("Cerrar online") { library.leaveOnline() }.font(.footnote).foregroundStyle(.secondary)
-                        }.padding(.horizontal, 12)
-                    }
+                    // b220 (punto 1): quitada la fila de descargas/guardar de debajo del reproductor de
+                    // streaming (su captura): todo eso ya está en el menú «...», sección Streaming.
                 }
                 .buttonStyle(MusixPressStyle())
                 .padding(.horizontal, 24).padding(.top, 12).padding(.bottom, 12 + safeBottom) // safeBottom: la fila de abajo no queda bajo el indicador de home
@@ -5250,7 +5246,13 @@ struct PlayerView: View {
         var h = Hasher()
         h.combine(library.shuffle); h.combine(library.mixEnabled); h.combine(library.crossfadeEnabled)
         h.combine(library.repeatMode == .off ? 0 : (library.repeatMode == .all ? 1 : 2))
-        h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id); h.combine(library.songs.count)
+        h.combine(carMode); h.combine(library.playlists.count); h.combine(library.currentID); h.combine(library.online.track?.id)
+        // b220 (punto 4): fuera `library.songs.count` (b216): al terminar una descarga o al guardar una
+        // canción cambiaba la clave y el menú «...» abierto se cerraba de golpe ("se recarga"). En su
+        // lugar solo se combina el estado de descarga de ESTA canción, para refrescar los rótulos.
+        if let t = shownSong?.onlineTrack ?? library.online.track {
+            h.combine(library.isDownloaded(t)); h.combine(library.isVideoDownloaded(t))
+        }
         return h.finalize()
     }
     @ViewBuilder private var playerMenu: some View {
@@ -5297,6 +5299,10 @@ struct PlayerView: View {
                         .disabled(library.isVideoDownloaded(track))
                 }
                 Button { Haptics.select(); library.saveOnline(track, checkDuplicates: true) } label: { Label(L("Guardar en biblioteca"), systemImage: "plus.square.on.square") }
+                // b220 (punto 1): la fila de abajo del reproductor desaparece; «Cerrar online» vive aquí.
+                if library.online.isActive {
+                    Button { Haptics.select(); library.leaveOnline() } label: { Label(L("Cerrar online"), systemImage: "xmark.circle") }
+                }
             }
         }
         Button { Haptics.select(); withAnimation(motion) { library.replayHistoryAfterCurrent() } } label: { Label(L("Volver a reproducir lo escuchado"), systemImage: "arrow.counterclockwise") }
@@ -6338,7 +6344,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b218").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b220").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

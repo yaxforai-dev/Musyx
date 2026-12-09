@@ -1431,7 +1431,12 @@ enum VideoStreamResolver {
     /// b157: tres vías, de la más simple a la más completa. 1) progresivo (audio+vídeo juntos); 2) HLS (lo reproduce AVPlayer tal cual);
     /// 3) vídeo MP4 (H.264, hasta 720p) + audio M4A por separado, unidos en una composición. YouTube casi nunca da ya el progresivo.
     enum Plan { case direct(URL), merged(video: URL, audio: URL) }
-    static func plan(videoID: String) async -> Plan? {
+    static func plan(videoID: String) async -> Plan? { await plan(videoID: videoID, allowHLS: true) }
+    /// b219: allowHLS=false para DESCARGAR. El HLS no se puede bajar por trozos y la exportación
+    /// directa desde la red fallaba (resultado real de la CI de b216: «emisión HLS: sin descarga
+    /// por trozos | Operación detenida»). La descarga usa el progresivo o vídeo+audio unidos en
+    /// local; la REPRODUCCIÓN sigue igual (HLS permitido, lo reproduce AVPlayer tal cual).
+    static func plan(videoID: String, allowHLS: Bool) async -> Plan? {
         let yt = YouTube(videoID: videoID, useOAuth: false, allowOAuthCache: false, methods: [.local], clientSet: .standard)
         var found: [YouTubeKit.Stream] = []
         do { found = try await yt.streams } catch { found = [] }
@@ -1454,7 +1459,7 @@ enum VideoStreamResolver {
             }
         }
         if let best = bestProgressive { return .direct(best.url) }
-        if let live = try? await yt.livestreams, let hls = live.first { return .direct(hls.url) }
+        if allowHLS, let live = try? await yt.livestreams, let hls = live.first { return .direct(hls.url) }
         // Vídeo: la mayor resolución hasta 720p (o la menor disponible si todas pasan de 720p); audio: el de mayor bitrate.
         var chosenVideo: YouTubeKit.Stream?
         var chosenScore: Int = -1
@@ -4721,38 +4726,60 @@ final class OnlineDownloader: @unchecked Sendable {
     }
     /// Returns the file extension ("m4a" or "mp3") of the file written to `destination`.
     func download(_ track: OnlineTrack, from url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        if track.source == .youtube {
+            // b220 (punto 6): el audio probaba UN solo cliente y si YouTube lo rechazaba la descarga
+            // moría ("rota la normal"). Ahora, como el vídeo, prueba tres clientes: si el primero no
+            // puede ni empezar, reintenta con el siguiente.
+            let agents: [String] = [Self.agent, "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"]
+            var lastProblem = ""
+            for agent in agents {
+                FileManager.default.createFile(atPath: destination.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: destination)
+                var offset: Int64 = 0
+                var total: Int64 = 0
+                var rejectedAtStart = false
+                do {
+                    repeat {
+                        try Task.checkCancellation()
+                        let end = offset + 1_048_575
+                        var request = URLRequest(url: url)
+                        request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
+                        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                        request.setValue(agent, forHTTPHeaderField: "User-Agent")
+                        let (bytes, response) = try await session.data(for: request)
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        let range = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? ""
+                        let fields = range.replacingOccurrences(of: "bytes ", with: "").split(separator: "/")
+                        let bounds = fields.first?.split(separator: "-") ?? []
+                        guard code == 206, fields.count == 2, bounds.count == 2,
+                              let receivedStart = Int64(bounds[0]), receivedStart == offset,
+                              let receivedEnd = Int64(bounds[1]),
+                              let size = Int64(fields[1]), size > 0, !bytes.isEmpty,
+                              Int64(bytes.count) == receivedEnd - receivedStart + 1 else {
+                            lastProblem = "HTTP " + String(code) + " en el byte " + String(offset)
+                            rejectedAtStart = offset == 0
+                            throw fail("DESCARGA/YT: " + lastProblem + (offset > 0 ? " (acceso parcial: YouTube cortó el audio)" : " (YouTube rechazó la descarga)"))
+                        }
+                        total = size
+                        try handle.write(contentsOf: bytes)
+                        offset += Int64(bytes.count)
+                        progress(min(1, Double(offset) / Double(total)))
+                    } while offset < total
+                    try? handle.close()
+                    return "m4a"
+                } catch is CancellationError {
+                    try? handle.close()
+                    throw CancellationError()
+                } catch {
+                    try? handle.close()
+                    if !rejectedAtStart { throw error }
+                }
+            }
+            throw fail("DESCARGA/YT: YouTube rechazó la descarga (" + lastProblem + ")")
+        }
         FileManager.default.createFile(atPath: destination.path, contents: nil)
         let handle = try FileHandle(forWritingTo: destination)
         defer { try? handle.close() }
-        if track.source == .youtube {
-            var offset: Int64 = 0
-            var total: Int64 = 0
-            repeat {
-                try Task.checkCancellation()
-                let end = offset + 1_048_575
-                var request = URLRequest(url: url)
-                request.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
-                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-                request.setValue(Self.agent, forHTTPHeaderField: "User-Agent")
-                let (bytes, response) = try await session.data(for: request)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let range = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? ""
-                let fields = range.replacingOccurrences(of: "bytes ", with: "").split(separator: "/")
-                let bounds = fields.first?.split(separator: "-") ?? []
-                guard code == 206, fields.count == 2, bounds.count == 2,
-                      let receivedStart = Int64(bounds[0]), receivedStart == offset,
-                      let receivedEnd = Int64(bounds[1]),
-                      let size = Int64(fields[1]), size > 0, !bytes.isEmpty,
-                      Int64(bytes.count) == receivedEnd - receivedStart + 1 else {
-                    throw fail("DESCARGA/YT: HTTP " + String(code) + " en el byte " + String(offset) + (offset > 0 ? " (acceso parcial: YouTube cortó el audio)" : " (YouTube rechazó la descarga)"))
-                }
-                total = size
-                try handle.write(contentsOf: bytes)
-                offset += Int64(bytes.count)
-                progress(min(1, Double(offset) / Double(total)))
-            } while offset < total
-            return "m4a"
-        }
         var request = URLRequest(url: url)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         let (stream, response) = try await session.bytes(for: request)
@@ -7578,18 +7605,6 @@ struct NovedadesScreen: View {
         let recent = feed.releases.filter { age($0) <= 120 }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 24) {
-                // b217: entrada al feed «IA para ti» (petición suya: recomendaciones por lo que
-                // escuchas mucho y los artistas que te gustan, mp3 y streaming juntos).
-                NavigationLink { IAFeedScreen(library: library, accent: accent, openPlayer: openPlayer).miniPlayerInset() } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sparkles").font(.callout.weight(.bold)).foregroundStyle(accent)
-                        Text("IA para ti").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 12)
-                    .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14))
-                }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
                 if !featured.isEmpty { AMFeaturedRail(library: library, accent: accent, items: featured) }
                 // b201: las mezclas online («Tu mix online» de tus artistas + «Nuevo para ti») viven
                 // también aquí, al principio de la parte online de la app.
@@ -7823,161 +7838,5 @@ final class OnlineMixStore: ObservableObject {
         if let data = try? JSONEncoder().encode(CacheBox(stamp: Date(), cards: mixes)) {
             UserDefaults.standard.set(data, forKey: Self.cacheKey)
         }
-    }
-}
-
-// MARK: - 4.0.0 b217: «IA para ti» (feed nuevo)
-/// El feed de IA: mezcla lo que MÁS escuchas (mp3 de tu biblioteca y streaming) con canciones de
-/// los artistas que te gustan. Las estadísticas no salen del iPhone; la red solo busca las
-/// canciones online de los artistas que ya escuchas. Las canciones online se ordenan por gusto
-/// (misma ponderación de siempre: lo que repites pesa más, lo que saltas pesa menos).
-@MainActor
-final class IAFeedStore: ObservableObject {
-    static let shared = IAFeedStore()
-    /// Tus mp3 más escuchados (cruzando estadísticas por título+artista).
-    @Published private(set) var topLocal: [Song] = []
-    /// Canciones online de tus artistas más escuchados, ya ordenadas por gusto.
-    @Published private(set) var topOnline: [OnlineTrack] = []
-    /// Una selección por cada artista que te gusta (nombre + canciones online).
-    @Published private(set) var artistMixes: [IAFeedArtistMix] = []
-    @Published private(set) var loading = false
-    private var loadedKey = ""
-    struct IAFeedArtistMix: Identifiable {
-        let name: String
-        let tracks: [OnlineTrack]
-        var id: String { name }
-    }
-    func refresh(library: MusicLibrary, force: Bool = false) {
-        // La parte local es barata: se recalcula siempre (no gasta red).
-        topLocal = Self.mostListenedLocal(library: library)
-        guard ListeningStats.enabled, LyricsStore.shared.wifi else { artistMixes = []; topOnline = []; return }
-        let artists = ListeningStats.shared.topArtists(6).map(\.name).filter { !$0.isEmpty }
-        let key = artists.joined(separator: "|")
-        guard !loading, force || key != loadedKey || topOnline.isEmpty else { return }
-        loadedKey = key
-        loading = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            var mixes: [IAFeedArtistMix] = []
-            var all: [OnlineTrack] = []
-            var seen = Set<String>()
-            for name in artists.prefix(4) {
-                if let found = try? await OnlineCatalog.shared.searchSongsAndVideos(name, source: .youtube) {
-                    let songs = found.filter { $0.looksLikeVideo == false }.filter { seen.insert($0.id).inserted }
-                    let ordered = ListeningStats.shared.tasteOrderedOnline(Array(songs.prefix(10)))
-                    if !ordered.isEmpty { mixes.append(IAFeedArtistMix(name: name, tracks: ordered)) }
-                    all.append(contentsOf: ordered.prefix(6))
-                }
-            }
-            self.topOnline = ListeningStats.shared.tasteOrderedOnline(all)
-            self.artistMixes = mixes
-            self.loading = false
-        }
-    }
-    /// Las canciones de la biblioteca que más suenan, cruzando estadísticas por título+artista
-    /// sin distinguir mayúsculas ni acentos (mismo criterio que la cola de Yax IA).
-    static func mostListenedLocal(library: MusicLibrary, limit: Int = 12) -> [Song] {
-        func norm(_ text: String) -> String {
-            text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        var byKey: [String: Song] = [:]
-        for song in library.songs where song.onlineTrack == nil {
-            byKey[norm(song.displayTitle) + "|" + norm(song.displayArtist)] = song
-        }
-        var out: [Song] = []
-        for stat in ListeningStats.shared.topSongs(60) where stat.plays > 0 {
-            if let match = byKey[norm(stat.title) + "|" + norm(stat.artist)] { out.append(match) }
-            if out.count >= limit { break }
-        }
-        return out
-    }
-}
-
-/// b217: pantalla «IA para ti»: tu feed personal. El botón de arriba pone tu mix IA al momento;
-/// debajo, lo que más escuchas (mp3 y streaming en la misma sección), una selección por artista
-/// que te gusta y el descubrimiento de «Nuevo para ti». Cada canción suena donde toca: los mp3
-/// por el reproductor local y lo online por streaming.
-struct IAFeedScreen: View {
-    @ObservedObject var library: MusicLibrary
-    let accent: Color
-    let openPlayer: () -> Void
-    @ObservedObject private var iaFeed = IAFeedStore.shared
-    @ObservedObject private var mixes = OnlineMixStore.shared
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                Button {
-                    Haptics.select()
-                    if let first = iaFeed.topOnline.first { library.startOnline(first, list: iaFeed.topOnline); openPlayer() }
-                    else if let first = iaFeed.topLocal.first { library.play(first, in: iaFeed.topLocal); openPlayer() }
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sparkles").font(.title3.weight(.bold))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Reproducir mi mix IA").font(.headline)
-                            Text("Hecho con lo que más escuchas").font(.caption).opacity(0.9)
-                        }
-                        Spacer(minLength: 0)
-                        Image(systemName: "play.fill").font(.title3)
-                    }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 18).padding(.vertical, 16)
-                    .background(accent, in: RoundedRectangle(cornerRadius: 18))
-                }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
-                if !iaFeed.topLocal.isEmpty || !iaFeed.topOnline.isEmpty {
-                    HomeSongPages(library: library, accent: accent, title: "Lo que más escuchas", local: iaFeed.topLocal, online: iaFeed.topOnline, openPlayer: openPlayer)
-                }
-                ForEach(iaFeed.artistMixes) { mix in
-                    VStack(alignment: .leading, spacing: 10) {
-                        AMHeader(text: mix.name)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(mix.tracks.prefix(10)) { track in
-                                    Button { Haptics.tap(); library.startOnline(track, list: mix.tracks); openPlayer() } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            OnlineCover(url: track.artworkURL, image: nil, size: 150, accent: accent)
-                                            explicitTitle(track).font(.subheadline.weight(.semibold)).lineLimit(1).frame(width: 150, alignment: .leading)
-                                            Text(track.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 150, alignment: .leading)
-                                        }
-                                    }.buttonStyle(MusixPressStyle())
-                                    .contextMenu { StreamingTrackActions(library: library, track: track) }
-                                }
-                            }.padding(.horizontal, 16)
-                        }
-                    }
-                }
-                if !mixes.cards.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        AMHeader(text: "Nuevo para ti")
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(mixes.cards) { mix in
-                                    Button {
-                                        Haptics.select()
-                                        if let first = mix.tracks.first { library.startOnline(first, list: mix.tracks) }
-                                        openPlayer()
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            OnlineCover(url: mix.artworkURL, image: nil, size: 150, accent: accent)
-                                            Text(mix.title).font(.subheadline.weight(.semibold)).lineLimit(1).frame(width: 150, alignment: .leading)
-                                            Text(mix.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 150, alignment: .leading)
-                                        }
-                                    }.buttonStyle(MusixPressStyle())
-                                }
-                            }.padding(.horizontal, 16)
-                        }
-                    }
-                }
-                if iaFeed.loading && iaFeed.topOnline.isEmpty { HomeLoadingRow() }
-                if iaFeed.topLocal.isEmpty && iaFeed.topOnline.isEmpty && !iaFeed.loading {
-                    Text("Escucha música y aquí aparecerá tu feed hecho a medida: lo que más suena y los artistas que te gustan.")
-                        .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 16)
-                }
-            }.padding(.vertical, 12)
-        }
-        .background(Color.black).navigationTitle("IA para ti").tint(accent)
-        .task { iaFeed.refresh(library: library, force: true); mixes.refresh(library: library) }
-        .refreshable { iaFeed.refresh(library: library, force: true) }
     }
 }
