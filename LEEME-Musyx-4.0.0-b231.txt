@@ -1,0 +1,19 @@
+MUSYX 4.0.0 · b231
+==================
+ESCRITO, SIN COMPILAR NI PROBAR (runner apagado; si Xcode marca algo, dímelo tal cual y va en b232).
+
+QUÉ ARREGLA (tu queja: tocas una canción y NO pasa nada, ni error):
+- Causa: cada vía de streaming podía quedarse COLGADA hasta ~25 s por petición (una IP bloqueada deja
+  la conexión muerta en vez de contestar), y hay ocho vías en cadena: podían pasar MINUTOS sin que la
+  app dijera nada. No era que no hubiera error: es que tardaba una eternidad en llegar.
+- Ahora cada petición tiene techo de 10 s, cada vía techo duro de 18 s (si se cuelga se cancela sola
+  y salta a la siguiente) y TODA la cadena tiene techo de 75 s. Resultado: en 75 segundos como mucho
+  SIEMPRE hay respuesta: o suena, o sale el mensaje de error con el motivo de cada vía.
+- El mensaje de error sigue diciendo, vía por vía, qué pasó (incluido "YT/WEB+SESION: sin sesión" si
+  aún no has iniciado Google en Ajustes > YouTube).
+
+CÓMO PROBAR: toca una canción online. En un minuto y cuarto como MUCHO: o suena o sale el error.
+Si sale el error, léeme la primera línea de cada vía (sin capturas si no quieres, con el texto basta).
+
+NO VERIFICADO: compilar (runner apagada) y el resultado real (YouTube bloquea mi entorno; se verá en
+tu iPhone). Nada más tocado respecto a b230. Versión 231 x6 + Acerca de.

@@ -2331,6 +2331,7 @@ actor OnlineCatalog {
         try Task.checkCancellation()
         // La clave pública del cliente IOS_MUSIC, igual que la envía la app oficial y YouTubeKit.
         var request = URLRequest(url: URL(string: "https://music.youtube.com/youtubei/v1/player?prettyPrint=false&key=AIzaSyBAETezhkwP0ZWA02RsqT1zu78Fpt0bC_s")!)
+        request.timeoutInterval = 10 // b231: techo duro por petición (antes heredaba 25 s y cada vía podía comerse medio minuto colgada)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -2443,6 +2444,7 @@ actor OnlineCatalog {
     private func visionPlayer(id: String, userAgent: String, visitor: String?) async throws -> URL {
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.timeoutInterval = 10 // b231: techo duro por petición (antes heredaba 25 s y cada vía podía comerse medio minuto colgada)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -2498,6 +2500,7 @@ actor OnlineCatalog {
     private func guestPlayer(id: String, userAgent: String, clientName: String, clientVersion: String, client base: [String: Any], embed: Bool, visitor: String?, tag: String) async throws -> URL {
         try Task.checkCancellation()
         var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.timeoutInterval = 10 // b231: techo duro por petición (antes heredaba 25 s y cada vía podía comerse medio minuto colgada)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -2594,6 +2597,7 @@ actor OnlineCatalog {
         try Task.checkCancellation()
         let visitor = visitorCache
         var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.timeoutInterval = 10 // b231: techo duro por petición (antes heredaba 25 s y cada vía podía comerse medio minuto colgada)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(Self.webUA, forHTTPHeaderField: "User-Agent")
@@ -2660,6 +2664,7 @@ actor OnlineCatalog {
         let pot = try await poMinter.token(for: id)
         let userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         var request = URLRequest(url: URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!)
+        request.timeoutInterval = 10 // b231: techo duro por petición (antes heredaba 25 s y cada vía podía comerse medio minuto colgada)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
@@ -2800,13 +2805,40 @@ actor OnlineCatalog {
             rungFailures[rung] = 0
         }
     }
+    /// b231 (su queja: toca una canción y NO pasa nada, ni error): cada vía tiene un techo duro de
+    /// tiempo. Si se queda colgada (una IP bloqueada suele dejar la conexión muerta en vez de
+    /// responder), se cancela sola, la cadena pasa a la siguiente vía y el motivo queda apuntado.
+    /// Antes una vía colgada podía comerse medio minuto… y había ocho: minutos de silencio total.
+    private func runRung<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw OnlineFailure.message("colgada " + String(Int(seconds)) + " s sin responder (se cancela y sigue la cadena)")
+            }
+            do {
+                guard let value = try await group.next() else { throw OnlineFailure.message("sin resultado") }
+                group.cancelAll()
+                return value
+            } catch {
+                group.cancelAll()
+                throw error
+            }
+        }
+    }
     private func resolve(_ track: OnlineTrack, speculative: Bool = false) async throws -> URL {
         if let url = track.streamURL { return url }
         try Task.checkCancellation()
         // Explicitly local-only. Never enable .remote or OAuth as a fallback.
         var failures: [String] = []
+        let chainStart = Date()
         for rung in orderedRungs() {
             try Task.checkCancellation()
+            // b231: techo TOTAL de la cadena — siempre hay respuesta (audio o error) en ~75 s como mucho.
+            if Date().timeIntervalSince(chainStart) > 75 {
+                failures.append("TIEMPO TOTAL agotado (75 s)")
+                break
+            }
             if rungCoolingDown(rung) {
                 // La pausa nunca tapa la causa: se muestra el último error real del escalón.
                 var note = rung.rawValue + ": en pausa 5 min tras 3 fallos"
@@ -2815,7 +2847,7 @@ actor OnlineCatalog {
                 continue
             }
             do {
-                let url = try await resolve(rung, id: track.id)
+                let url = try await runRung(18) { try await self.resolve(rung, id: track.id) }
                 rungSucceeded(rung)
                 return url
             } catch {
