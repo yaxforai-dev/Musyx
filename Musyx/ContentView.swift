@@ -6438,7 +6438,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b229").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b230").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -10100,6 +10100,12 @@ struct MusyxAccountCloudScreen: View {
     @ObservedObject var library: MusicLibrary
     let accent: Color
     @ObservedObject private var account = MusyxAccount.shared
+    #if os(iOS)
+    /// b230: tras entrar con Google en la cuenta, se abre sola la conexión de las canciones.
+    @State private var showYTLink = false
+    @State private var ytLinked = false
+    private func refrescarYTLink() { Task { ytLinked = await OnlineCatalog.youTubeSessionActive() } }
+    #endif
     var body: some View {
         Group {
             if account.userID == nil {
@@ -10110,6 +10116,29 @@ struct MusyxAccountCloudScreen: View {
         }
         .miniPlayerInset().navigationTitle("Cuenta y copia").navigationBarTitleDisplayMode(.inline).tint(accent)
         .task { await account.refresh() }
+        #if os(iOS)
+        .onChange(of: account.justLinkedGoogle) { _, linked in
+            guard linked else { return }
+            Task {
+                if await OnlineCatalog.youTubeSessionActive() { account.justLinkedGoogle = false }
+                else { showYTLink = true }
+            }
+        }
+        .sheet(isPresented: $showYTLink, onDismiss: {
+            account.justLinkedGoogle = false
+            refrescarYTLink()
+        }) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    Text("Último paso para las canciones: inicia aquí la MISMA cuenta de Google. Es una vez y queda solo en este iPhone; desde entonces la cuenta Musyx y el streaming van conectados.")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+                    YouTubeLoginView { refrescarYTLink() }
+                }
+                .navigationTitle("Canciones con Google").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("Listo")) { showYTLink = false } } }
+            }
+        }
+        #endif
     }
 }
 struct MusyxAccountCloudSection: View {

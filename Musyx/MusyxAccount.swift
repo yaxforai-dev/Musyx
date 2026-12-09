@@ -13,6 +13,11 @@ import ClerkKit
     @Published private(set) var username: String?
     @Published private(set) var busy = false
     @Published var message: String?
+    /// b230 (pedido suyo: «conecta la cuenta con lo de las canciones»): tras entrar con Google en la
+    /// cuenta Musyx, la app abre sola el ÚLTIMO paso que conecta las canciones (la sesión de YouTube
+    /// con la misma cuenta de Google). Los tokens de Clerk no sirven para YouTube, así que ese paso
+    /// va en la vista web de la app y se hace una vez; después queda conectado para siempre.
+    @Published var justLinkedGoogle = false
     private init() {}
     static func configure() {
         #if canImport(ClerkKit)
@@ -99,6 +104,7 @@ import ClerkKit
             UserDefaults.standard.removeObject(forKey: "musyx.deletedAccountID")
             await refresh()
             guard userID != nil else { throw AccountError.incomplete }
+            justLinkedGoogle = true
         } catch { message = error.localizedDescription }
         #else
         message = L("Este proyecto necesita la dependencia de cuenta configurada en Xcode.")
@@ -139,6 +145,7 @@ import ClerkKit
             // Cierra este dispositivo, no todas las sesiones del usuario.
             if let session = Clerk.shared.session { try await Clerk.shared.auth.signOut(sessionId: session.id) }
             userID = nil; username = nil
+            justLinkedGoogle = false
         } catch { message = error.localizedDescription }
         #endif
     }
