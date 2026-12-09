@@ -1,0 +1,22 @@
+Musyx 4.0.0 beta 4 · b227
+ESCRITO, SIN COMPILAR NI PROBAR (runner apagado; YouTube bloquea este entorno). La vía nueva es un puerto fiel de una implementación abierta que funciona (SmartTubeIOS/BgUtils, MIT), pero NO está probada dentro de Musyx: la primera prueba real es su iPhone.
+
+QUÉ TRAE b227 — LA VÍA DEL «COMPROBANTE DE NO-BOT» (poToken), SIN CUENTA:
+YouTube le pide «inicia sesión para confirmar que no eres un bot». Ese comprobante se puede generar SIN cuenta: se llama poToken y lo fabrica el propio iPhone ejecutando el reto BotGuard de Google en JavaScriptCore (el motor JavaScript de Apple que ya viene en iOS). Es exactamente lo que hacen las herramientas abiertas serias hoy (yt-dlp, SmartTube). b227 lo integra:
+1. El iPhone pide el reto BotGuard a la API WAA de Google (sin cuenta, como hace la web de YouTube).
+2. Lo ejecuta en JavaScriptCore con los puentes nativos (CryptoKit para HMAC/SHA-256).
+3. Obtiene el poToken y lo manda en la petición del cliente IOS de YouTube (serviceIntegrityDimensions) con visitor anónimo.
+4. El enlace de audio lleva además &pot= para que el CDN de Google valide también los bytes.
+El token se cachea durante su vigencia (~1 hora), así que el coste solo se paga una vez.
+
+Orden de vías ahora: YT/MUSIC → YT/VISIONOS → YT/IOS+PO (nueva) → YT/TV → YT/ANDROID_VR → PIPED → YT/MUSIC/KIT. Cada vía que falla 3 veces se aparca 5 min sola.
+
+VERIFICADO desde aquí hoy (con el vídeo de su captura):
+- Las instancias abiertas de Piped e Invidious están caídas o bloqueadas (521/500/403 comprobado): la vía PIPED es último recurso y hoy no daría nada.
+- El runner mac-de-yax sigue apagado: no hay forma de probar contra YouTube real hasta que vuelva o en su iPhone.
+
+NO VERIFICABLE sin su iPhone o el runner: que YouTube acepte el poToken desde su IP. Si el bloqueo de su IP es duro y temporal, puede que incluso esta vía falle hasta que se levante (minutos-horas). Si YT/IOS+PO funciona, el mensaje de error dejará de salir y sonará directamente.
+
+Sin tocar: todo lo demás de b225/b226 (regresión retirada, favorito al primer toque, tres puntos quietos, vías TV/ANDROID_VR/PIPED).
+
+Versión en Ajustes: 4.0.0 beta 4 · b227.
