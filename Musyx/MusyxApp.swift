@@ -165,6 +165,10 @@ enum ListenNudge {
         return [19]
     }
     static func requestPermission() {
+        // b222: en las capturas del CI (-noPrompt) nunca se pide el permiso, para no tapar la app.
+        #if DEBUG && targetEnvironment(simulator)
+        if UserDefaults.standard.bool(forKey: "noPrompt") { return }
+        #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
     static func cancel() {
@@ -608,15 +612,16 @@ enum DemoMode {
         }
         if screen == "online" {
             // b222: captura del reproductor con una canción ONLINE de verdad (cabecera con estrella y «...»).
-            let track = OnlineTrack(id: "jNQXAC9IVRw", source: .youtube, title: "Me at the zoo", artist: "jawed", seconds: 19, artworkURL: nil, streamURL: nil)
+            // Vídeo largo (Big Buck Bunny, 10:34) para que la descarga de audio siga en marcha en la captura.
+            let track = OnlineTrack(id: "aqz-KE-bpKQ", source: .youtube, title: "Big Buck Bunny", artist: "Blender", seconds: 634, artworkURL: nil, streamURL: nil)
             library.networkNotice = nil
             library.startOnline(track, list: [track])
             // b222: tambien se ponen a bajar el audio y el video para que la captura ensene el
             // indicador visible de descarga ("Descargando cancion/video ... %") en el reproductor.
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            try? await Task.sleep(nanoseconds: 9_000_000_000)
             library.downloadOnline(track)
             library.downloadVideo(track)
-            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
             post("player")
             return
         }

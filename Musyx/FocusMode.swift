@@ -316,7 +316,12 @@ final class FocusTimer: ObservableObject {
     private func schedule() {
         guard let endDate else { return }
         let center = UNUserNotificationCenter.current()
+        // b222: en las capturas del CI (-noPrompt) nunca se pide el permiso, para no tapar la app.
+        #if DEBUG && targetEnvironment(simulator)
+        if !UserDefaults.standard.bool(forKey: "noPrompt") { center.requestAuthorization(options: [.alert, .sound]) { _, _ in } }
+        #else
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        #endif
         center.removePendingNotificationRequests(withIdentifiers: ["musix.only.end"])
         let content = UNMutableNotificationContent()
         content.title = onBreak ? "Descanso terminado" : "Sesión terminada"
