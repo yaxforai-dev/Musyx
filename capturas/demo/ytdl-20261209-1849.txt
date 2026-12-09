@@ -1,0 +1,2 @@
+FALLO tras 6 s; en biblioteca como vídeo: false; aviso: No se pudo descargar el vídeo: HLS NSURLErrorDomain -1
+AUDIO: OK tras 1 s; aviso: ninguno
