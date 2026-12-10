@@ -1261,7 +1261,7 @@ struct ContentView: View {
     /// parecidos que no escucha (los «Nuevo para ti», que salen de la API pública de Deezer). Todo
     /// viene de los mismos stores que Novedades; si un dato no está, la sección no aparece. Se
     /// AÑADE debajo de las secciones de siempre; no se quita ni se toca nada de lo anterior.
-    @ViewBuilder private func homeRemodelOnline(catalog streamingHome: IntegratedStreamingCatalog, dailyMix: [Song], top: [Song], neverPlayed: [Song]) -> some View {
+    private func homeRemodelOnline(catalog streamingHome: IntegratedStreamingCatalog, dailyMix: [Song], top: [Song], neverPlayed: [Song]) -> some View {
         let tasteA = homeRecsCache.tasteA
         let tasteB = homeRecsCache.tasteB
         let topArtist = ListeningStats.enabled ? ListeningStats.shared.topArtists(1).first?.name : nil
@@ -1275,7 +1275,7 @@ struct ContentView: View {
         let featured = Array(artistOrder.filter { !remodelTracks(of: $0, from: streamingHome.tracks).isEmpty || !remodelAlbums(of: $0, catalog: streamingHome).isEmpty }.prefix(3))
         let discoveryMixes = Array(fanMixes.prefix(2))
         let moreDiscovery = fanMixes.dropFirst(2).flatMap { $0.tracks }
-        Group {
+        return Group {
             if !tasteA.isEmpty || !dailyMix.isEmpty || !top.isEmpty || !discovery.isEmpty || !tasteB.isEmpty || !neverPlayed.isEmpty {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(L("Tu emisora")).font(.title2.weight(.bold)).padding(.horizontal, 16)
@@ -6807,7 +6807,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b238").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b239").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")

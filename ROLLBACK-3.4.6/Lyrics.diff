@@ -1,0 +1,132 @@
+--- /tmp/o346/Musyx-3.2-beta5/Musyx/Lyrics.swift	2026-10-30 18:28:32.000000000 +0100
++++ /tmp/mac/Musyx-3.2-beta5/Musyx/Lyrics.swift	2026-10-30 18:43:27.482603637 +0100
+@@ -225,6 +225,29 @@
+         album = song.album ?? ""
+         seconds = song.seconds
+     }
++    /// 3.4.7: quita de la búsqueda de versiones el ruido típico de YouTube: «(Official Video)», «[Lyrics]»,
++    /// «ft./feat.» entre paréntesis, «- Topic», «VEVO» y los créditos extra del artista.
++    static func cleanTitle(_ raw: String) -> String {
++        var text = raw
++        for pattern in ["\\((?:[^)]*)(?:official|video|lyric|letra|audio|visuali[sz]er|remaster|hd|4k|feat|ft\\.)(?:[^)]*)\\)",
++                        "\\[(?:[^\\]]*)(?:official|video|lyric|letra|audio|visuali[sz]er|remaster|hd|4k|feat|ft\\.)(?:[^\\]]*)\\]"] {
++            text = text.replacingOccurrences(of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
++        }
++        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
++        return text.isEmpty ? raw : text
++    }
++    static func primaryArtist(_ raw: String) -> String {
++        var text = raw
++        for suffix in [" - Topic", "VEVO", "Vevo"] { text = text.replacingOccurrences(of: suffix, with: "") }
++        for separator in [",", " & ", " feat.", " ft.", " x ", " con "] {
++            if let range = text.range(of: separator, options: .caseInsensitive) { text = String(text[..<range.lowerBound]) }
++        }
++        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        return text.isEmpty ? raw : text
++    }
++    static func fold(_ value: String) -> String {
++        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).trimmingCharacters(in: .whitespacesAndNewlines)
++    }
+     init(title: String, artist: String, song: Song) {
+         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+         self.artist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -251,6 +274,12 @@
+     var plain: Bool { !(plainLyrics ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+ }
+ 
++/// 3.4.7: envoltorio tolerante: si un elemento de la lista no se puede leer, queda nil en vez de fallar toda la lista.
++private struct LossyLyricsVersion: Decodable {
++    let value: LyricsVersion?
++    init(from decoder: Decoder) throws { value = try? LyricsVersion(from: decoder) }
++}
++
+ /// Serial queue shared by individual and bulk requests. No background polling.
+ private actor LyricsClient {
+     static let shared = LyricsClient()
+@@ -385,14 +414,52 @@
+     }
+     /// 3.2.4: las versiones reales que LRCLIB tiene de esta canción, para que el usuario elija
+     /// otra si la sincronización no encaja. Mismo ritmo de peticiones y mismos errores que /api/get.
++    /// 3.4.7: la búsqueda ya no se rinde con el primer intento vacío. LRCLIB devuelve [] si el título trae
++    /// «(Official Video)» o el artista varios créditos, y también si el título lleva tilde y su ficha no
++    /// (comprobado contra LRCLIB: «Te Boté» exacto = vacío; con q= o solo el título sí hay resultados). Se prueba,
++    /// por orden y parando en el primero con resultados: exacto, limpio, texto libre (q) y solo título.
+     func versions(query: LyricsQuery, wifiOnly: Bool) async throws -> [LyricsVersion] {
++        guard !query.title.isEmpty, !query.artist.isEmpty, query.artist != "Archivo local" else { throw LyricsFailure.invalid }
++        let cleanTitle = LyricsQuery.cleanTitle(query.title)
++        let primary = LyricsQuery.primaryArtist(query.artist)
++        var attempts: [[URLQueryItem]] = [
++            [URLQueryItem(name: "track_name", value: query.title), URLQueryItem(name: "artist_name", value: query.artist)]
++        ]
++        let cleaned = [URLQueryItem(name: "track_name", value: cleanTitle), URLQueryItem(name: "artist_name", value: primary)]
++        if cleanTitle != query.title || primary != query.artist { attempts.append(cleaned) }
++        attempts.append([URLQueryItem(name: "q", value: cleanTitle + " " + primary)])
++        attempts.append([URLQueryItem(name: "track_name", value: cleanTitle)])
++        var lastError: Error?
++        for (index, items) in attempts.enumerated() {
++            try Task.checkCancellation()
++            do {
++                let found = try await searchVersions(items: items, wifiOnly: wifiOnly)
++                if index == attempts.count - 1 {
++                    // Solo por título: se prefieren las que traen al artista; si ninguna, todas (el usuario elige).
++                    let key = LyricsQuery.fold(primary)
++                    let same = found.filter { LyricsQuery.fold($0.artist).contains(key) }
++                    if !found.isEmpty { return same.isEmpty ? found : same }
++                } else if !found.isEmpty {
++                    return found
++                }
++            } catch LyricsFailure.missing {
++            } catch LyricsFailure.invalid {
++                throw LyricsFailure.invalid
++            } catch {
++                lastError = error
++                if error is CancellationError { throw error }
++            }
++        }
++        if let lastError { throw lastError }
++        return []
++    }
++    private func searchVersions(items: [URLQueryItem], wifiOnly: Bool) async throws -> [LyricsVersion] {
+         let wait = nextRequest.timeIntervalSinceNow
+         if wait > 8 { throw LyricsFailure.throttled }
+         if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+         try Task.checkCancellation()
+-        guard !query.title.isEmpty, !query.artist.isEmpty, query.artist != "Archivo local" else { throw LyricsFailure.invalid }
+         var url = URLComponents(string: "https://lrclib.net/api/search")!
+-        url.queryItems = [URLQueryItem(name: "track_name", value: query.title), URLQueryItem(name: "artist_name", value: query.artist)]
++        url.queryItems = items
+         var request = URLRequest(url: url.url!)
+         request.timeoutInterval = 25
+         request.setValue("MusiX/2.9.5 (iOS; personal-use lyrics client)", forHTTPHeaderField: "User-Agent")
+@@ -413,7 +480,9 @@
+         }
+         guard http.statusCode != 404 else { throw LyricsFailure.missing }
+         guard http.statusCode == 200, http.value(forHTTPHeaderField: "Content-Type")?.lowercased().contains("json") == true else { throw LyricsFailure.server }
+-        return try JSONDecoder().decode([LyricsVersion].self, from: data)
++        // Decodificación tolerante: un elemento raro ya no tira toda la lista.
++        let lossy = try JSONDecoder().decode([LossyLyricsVersion].self, from: data)
++        return lossy.compactMap { $0.value }
+     }
+     private func requestBetter(query: LyricsQuery, wifiOnly: Bool) async throws -> LyricsResponse {
+         let wait = nextBetterRequest.timeIntervalSinceNow
+@@ -1073,18 +1142,8 @@
+             }
+             if !Task.isCancelled, phase == .none { noStart = true }
+         }
+-        .overlay(alignment: .bottomLeading) {
+-            if (preparing || unavailable), !detail.isEmpty {
+-                Text(detail)
+-                    .font(.caption2).foregroundStyle(.white.opacity(0.92))
+-                    .multilineTextAlignment(.trailing)
+-                    .frame(maxWidth: 190, alignment: .trailing)
+-                    .padding(.horizontal, 8).padding(.vertical, 5)
+-                    .background(Color(white: 0.16).opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+-                    .alignmentGuide(.leading) { d in d[.trailing] + 8 }
+-                    .allowsHitTesting(false)
+-            }
+-        }
++        // 3.4.7: el cartel con el texto de etapa/motivo (3.4.6) se retira por petición suya; el motivo sigue
++        // registrándose internamente (VocalVoiceStore.note -> Diagnostics) sin mostrar nada en pantalla.
+         .onChange(of: phase) { _, newPhase in
+             if (newPhase == .failed || newPhase == .unsupported), library.karaokeVocal > 0 {
+                 library.setKaraokeVocal(0)

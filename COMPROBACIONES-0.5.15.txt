@@ -1,0 +1,1 @@
+Original clef crop only; backing120x120, scale3, display40pt. Activity code/resources unchanged vs0.5.14. No iOS compile or device run. PNG inspection is not iOS rendering proof.

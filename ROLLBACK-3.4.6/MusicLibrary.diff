@@ -1,0 +1,133 @@
+--- /tmp/o346/Musyx-3.2-beta5/Musyx/MusicLibrary.swift	2026-10-30 18:30:44.000000000 +0100
++++ /tmp/mac/Musyx-3.2-beta5/Musyx/MusicLibrary.swift	2026-10-30 18:47:05.157015970 +0100
+@@ -264,6 +264,7 @@
+     /// el control: un «preparando» sin fin deja de ser mudo y un fallo dice dónde falló.
+     @Published private(set) var uiDetail: [String: String] = [:]
+     func note(_ key: String, _ text: String) {
++        Diagnostics.log("VOZ " + text)
+         Task { @MainActor [weak self] in self?.uiDetail[key] = text }
+     }
+     /// Límite DECLARADO por pista: 64 MB ≈ 6 min a 48 kHz estéreo Int16. Más larga: no soportada.
+@@ -450,9 +451,13 @@
+                 downloaded = await VocalStreamDownloader.download(url: url)
+             }
+             guard let tmp = downloaded else { if !Task.isCancelled { say("No se pudo descargar la canción para separar la voz.") }; return nil }
+-            defer { VocalStreamDownloader.cleanup(tmp) }
++            // 3.4.7: el temporal no tenía extensión; los lectores del sistema se apoyan en ella. Los streams
++            // elegidos son siempre audio/mp4 (m4a), así que se renombra con .m4a.
++            let named = tmp.appendingPathExtension("m4a")
++            let readable = ((try? FileManager.default.moveItem(at: tmp, to: named)) != nil) ? named : tmp
++            defer { VocalStreamDownloader.cleanup(readable) }
+             if Task.isCancelled { return nil }
+-            return await VocalOfflineRenderer.renderLocalFile(url: tmp, progress: say)
++            return await VocalOfflineRenderer.renderLocalFile(url: readable, progress: say)
+         }
+     }
+     /// Cancela la preparación de una pista (cambio de canción, cierre).
+@@ -921,12 +926,100 @@
+     /// Pista LOCAL: el archivo está completo en disco; processingFormat de lectura ya es Float32
+     /// planar. Render en hilo de fondo, sin tocar la reproducción.
+     static func renderLocalFile(url: URL, progress: (@Sendable (String) -> Void)? = nil) async -> VocalVoiceTrack? {
+-        guard let audio = try? AVAudioFile(forReading: url), audio.length > 0 else { progress?("No se pudo abrir el audio."); return nil }
+-        guard audio.length <= Int64(Int32.max) else { progress?("Canción demasiado larga."); return nil }
+-        // SIN tarea hija: corre en la tarea del almacén (ya detached utility), así la
+-        // cancelación por bloque (Task.isCancelled en el bucle) es real al cambiar de pista.
+-        return render(format: audio.processingFormat, totalFrames: Int(audio.length), progress: progress) { chunk in
+-            try audio.read(into: chunk, frameCount: chunk.frameCapacity)
++        // 3.4.7 (su reporte: «no ha podido leer el audio»): la lectura ya no depende de un solo lector.
++        // 1) AVAudioFile, pero leyendo solo los fotogramas que quedan (antes se pedía un bloque entero aunque
++        //    la fuente estuviera acabando, y el render pide leer más tras el final mientras drena la latencia).
++        // 2) Si AVAudioFile no abre el archivo o falla leyendo (p. ej. MP4 fragmentado de YouTube), se
++        //    usa AVAssetReader, el mismo lector del sistema que usa AVPlayer.
++        if let audio = try? AVAudioFile(forReading: url), audio.length > 0, audio.length <= Int64(Int32.max) {
++            var readFailed = false
++            let track = render(format: audio.processingFormat, totalFrames: Int(audio.length), progress: progress) { chunk in
++                let remaining = audio.length - audio.framePosition
++                if remaining <= 0 { chunk.frameLength = 0; return }
++                do { try audio.read(into: chunk, frameCount: AVAudioFrameCount(min(Int64(chunk.frameCapacity), remaining))) }
++                catch { readFailed = true; throw error }
++            }
++            if let track { return track }
++            if Task.isCancelled || !readFailed { return nil }
++            progress?("Lectura directa fallida, probando el lector del sistema…")
++        }
++        return await renderWithAssetReader(url: url, progress: progress)
++    }
++
++    /// Lector alternativo: AVAssetReader decodifica a Float32 con la frecuencia y canales NATIVOS de la pista
++    /// (la mezcla exige que la voz tenga la misma frecuencia que la reproducción).
++    private static func countDecodedFrames(asset: AVURLAsset, track: AVAssetTrack, rate: Double, channels: Int) async -> Int {
++        guard let reader = try? AVAssetReader(asset: asset) else { return 0 }
++        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
++            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
++            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
++            AVLinearPCMIsNonInterleaved: false])
++        guard reader.canAdd(output) else { return 0 }
++        reader.add(output)
++        guard reader.startReading() else { return 0 }
++        defer { reader.cancelReading() }
++        var total = 0
++        while !Task.isCancelled, let buffer = output.copyNextSampleBuffer() { total += CMSampleBufferGetNumSamples(buffer) }
++        return reader.status == .failed ? 0 : total
++    }
++
++    private static func renderWithAssetReader(url: URL, progress: (@Sendable (String) -> Void)?) async -> VocalVoiceTrack? {
++        let asset = AVURLAsset(url: url)
++        guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
++              let descriptions = try? await track.load(.formatDescriptions),
++              let description = descriptions.first,
++              let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
++              basic.mSampleRate > 0, basic.mChannelsPerFrame > 0 else {
++            progress?("No se pudo abrir el audio."); return nil
++        }
++        let rate = basic.mSampleRate
++        let channels = Int(min(2, basic.mChannelsPerFrame))
++        // Fotogramas REALES: pasada de solo-decodificación que cuenta lo que el lector entrega de verdad.
++        // No se estima por duración declarada (no recorta ni rellena con ceros respecto a lo decodificado).
++        let totalFrames = await countDecodedFrames(asset: asset, track: track, rate: rate, channels: channels)
++        guard totalFrames > 0, totalFrames <= Int(Int32.max),
++              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: AVAudioChannelCount(channels), interleaved: false),
++              let reader = try? AVAssetReader(asset: asset) else { progress?("No se pudo abrir el audio."); return nil }
++        let settings: [String: Any] = [
++            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
++            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
++            AVLinearPCMIsNonInterleaved: false
++        ]
++        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
++        guard reader.canAdd(output) else { progress?("No se pudo abrir el audio."); return nil }
++        reader.add(output)
++        guard reader.startReading() else { progress?("No se pudo leer el audio."); return nil }
++        defer { reader.cancelReading() } // cancelación del trabajo, fin o fallo: el lector se detiene y libera
++        var interleaved: [Float] = []
++        var available = 0   // fotogramas en `interleaved`
++        var position = 0    // fotogramas ya entregados de `interleaved`
++        return render(format: format, totalFrames: totalFrames, progress: progress) { chunk in
++            let capacity = Int(chunk.frameCapacity)
++            var filled = 0
++            while filled < capacity {
++                if position >= available {
++                    guard let buffer = output.copyNextSampleBuffer() else { break }
++                    guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
++                    let frames = CMBlockBufferGetDataLength(block) / (MemoryLayout<Float>.size * channels)
++                    guard frames > 0 else { continue }
++                    interleaved = [Float](repeating: 0, count: frames * channels)
++                    let copied = interleaved.withUnsafeMutableBytes { raw -> OSStatus in
++                        CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: frames * channels * MemoryLayout<Float>.size, destination: raw.baseAddress!)
++                    }
++                    guard copied == kCMBlockBufferNoErr else { throw NSError(domain: "Musix", code: 21, userInfo: nil) }
++                    available = frames; position = 0
++                    continue
++                }
++                let take = min(capacity - filled, available - position)
++                guard let planes = chunk.floatChannelData else { throw NSError(domain: "Musix", code: 22, userInfo: nil) }
++                for channel in 0..<channels {
++                    let destination = planes[channel]
++                    for index in 0..<take { destination[filled + index] = interleaved[(position + index) * channels + channel] }
++                }
++                position += take; filled += take
++            }
++            chunk.frameLength = AVAudioFrameCount(filled)
++            if filled == 0, reader.status == .failed { throw reader.error ?? NSError(domain: "Musix", code: 23, userInfo: nil) }
+         }
+     }
+ }
