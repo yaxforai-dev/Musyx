@@ -1066,6 +1066,183 @@ struct ContentView: View {
             }
         }
     }
+    // MARK: - b234: remodelación de Inicio (fase 1 del plan aprobado el 10 dic: estanterías online del vídeo)
+    /// b234: cabecera de sección con chevron que abre la lista completa de álbumes («Novedades para ti >»).
+    private func remodelHeader(_ title: String, albums: [ArtistAlbum]) -> some View {
+        NavigationLink { AlbumListScreen(library: library, title: title, albums: albums, accent: accent) } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.title2.weight(.bold))
+                Image(systemName: "chevron.right").font(.callout.weight(.bold)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 16).foregroundStyle(.primary).contentShape(Rectangle())
+        }.buttonStyle(MusixPressStyle())
+    }
+    /// b234: raíl de tarjetas cuadradas de álbumes online (portada, título y artista), como el vídeo.
+    private func remodelAlbumRail(_ albums: [ArtistAlbum]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(albums) { album in
+                    NavigationLink { ArtistAlbumScreen(library: library, album: album, accent: accent, channel: nil) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            OnlineCover(url: album.artworkURL, image: nil, size: 150, accent: accent).clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text(album.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }.frame(width: 150, alignment: .leading)
+                    }.buttonStyle(MusixPressStyle())
+                }
+            }.padding(.horizontal, 16)
+        }
+    }
+    /// b234: raíl de tarjetas cuadradas de playlists online (para las estanterías por género).
+    private func remodelListRail(_ lists: [PublicPlaylist]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            LazyHStack(alignment: .top, spacing: 14) {
+                ForEach(lists) { list in
+                    NavigationLink { PublicPlaylistScreen(library: library, playback: library.online, playlist: list, accent: accent) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            OnlineCover(url: list.artworkURL, image: nil, size: 150, accent: accent).clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text(list.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                            Text(list.owner.isEmpty ? L("Playlist") : list.owner).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }.frame(width: 150, alignment: .leading)
+                    }.buttonStyle(MusixPressStyle())
+                }
+            }.padding(.horizontal, 16)
+        }
+    }
+    /// b234: tarjeta cuadrada de emisora («Emisora de ti» / «Por descubrir»), mismo molde que homeTile
+    /// pero a mitad de ancho: tocar empieza a sonar sin parar.
+    private func remodelStationCard(title: String, subtitle: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button { Haptics.select(); action() } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 24).fill(Color(white: 0.12))
+                    Image(systemName: symbol).font(.system(size: 60)).foregroundStyle(accent)
+                }.frame(maxWidth: .infinity).aspectRatio(1, contentMode: .fit)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }.buttonStyle(MusixPressStyle())
+    }
+    /// b234: «Más como <álbum>» — el artista con MÁS álbumes entre los lanzamientos recientes y el
+    /// catálogo integrado; el ancla es su álbum más reciente y el raíl enseña los demás. Si ningún
+    /// artista tiene 2 o más, la sección no aparece (regla de la app: sin datos reales no se muestra).
+    private func remodelMoreLike(catalog streamingHome: IntegratedStreamingCatalog) -> (anchor: ArtistAlbum, items: [ArtistAlbum])? {
+        var byArtist: [String: [ArtistAlbum]] = [:]
+        var order: [String] = []
+        for album in novedadesFeed.releases + streamingHome.albums {
+            let key = ArtistCredit.key(album.artist)
+            if byArtist[key] == nil { order.append(key) }
+            byArtist[key, default: []].append(album)
+        }
+        guard let best = order.filter({ (byArtist[$0]?.count ?? 0) >= 2 }).max(by: { (byArtist[$0]?.count ?? 0) < (byArtist[$1]?.count ?? 0) }),
+              var albums = byArtist[best] else { return nil }
+        albums.sort { (NovedadesFeed.date($0) ?? .distantPast) > (NovedadesFeed.date($1) ?? .distantPast) }
+        var seen = Set<Int>()
+        albums = albums.filter { seen.insert($0.id).inserted }
+        guard albums.count >= 2 else { return nil }
+        return (albums[0], Array(albums.dropFirst()))
+    }
+    /// b234 (remodelación de Inicio, fase 1): bloque online del nuevo Inicio siguiendo el vídeo de
+    /// referencia. Se AÑADE debajo de las secciones de siempre; no sustituye nada. Datos reales de los
+    /// mismos stores que Novedades (catálogo integrado, NovedadesFeed y OnlineMixStore): si un dato no
+    /// está disponible, esa sección no aparece, como en el resto de la app.
+    @ViewBuilder private func homeRemodelOnline(catalog streamingHome: IntegratedStreamingCatalog, dailyMix: [Song], top: [Song], neverPlayed: [Song]) -> some View {
+        let tasteA = homeRecsCache.tasteA
+        let tasteB = homeRecsCache.tasteB
+        let topArtist = ListeningStats.enabled ? ListeningStats.shared.topArtists(1).first?.name : nil
+        let fanMixes = onlineMixStore.cards.filter { $0.subtitle == L("Nuevo para ti") }
+        let discovery = fanMixes.flatMap { $0.tracks }
+        let genres = homeInputsCache.topGenres
+        let moreLike = remodelMoreLike(catalog: streamingHome)
+        Group {
+            if !tasteA.isEmpty || !dailyMix.isEmpty || !top.isEmpty || !discovery.isEmpty || !tasteB.isEmpty || !neverPlayed.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L("Tu emisora")).font(.title2.weight(.bold)).padding(.horizontal, 16)
+                    HStack(alignment: .top, spacing: 14) {
+                        if !tasteA.isEmpty || !dailyMix.isEmpty || !top.isEmpty {
+                            remodelStationCard(title: MusyxAccount.shared.username.map { "Emisora de \($0)" } ?? L("Tu emisora"), subtitle: L("Sin pausas, solo tu música"), symbol: "dot.radiowaves.left.and.right") {
+                                if let first = tasteA.first { library.startOnline(first, list: tasteA) }
+                                else if !dailyMix.isEmpty { library.shuffle = false; if let first = dailyMix.first { library.play(first, in: dailyMix) } }
+                                else { library.shuffle = false; if let first = top.first { library.play(first, in: top) } }
+                                openPlayer()
+                            }
+                        }
+                        if !discovery.isEmpty || !tasteB.isEmpty || !neverPlayed.isEmpty {
+                            remodelStationCard(title: L("Por descubrir"), subtitle: L("Artistas nuevos para ti"), symbol: "sparkles") {
+                                if let first = discovery.first { library.startOnline(first, list: discovery) }
+                                else if let first = tasteB.first { library.startOnline(first, list: tasteB) }
+                                else { library.shuffle = false; if let first = neverPlayed.first { library.play(first, in: neverPlayed) } }
+                                openPlayer()
+                            }
+                        }
+                    }.padding(.horizontal, 16)
+                }
+            }
+            if let pair = moreLike {
+                VStack(alignment: .leading, spacing: 12) {
+                    NavigationLink { AlbumListScreen(library: library, title: L("Más como") + " " + pair.anchor.title, albums: [pair.anchor] + pair.items, accent: accent) } label: {
+                        HStack(spacing: 10) {
+                            OnlineCover(url: pair.anchor.artworkURL, image: nil, size: 44, accent: accent).clipShape(RoundedRectangle(cornerRadius: 6))
+                            Text(L("Más como") + " " + pair.anchor.title).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.75)
+                            Image(systemName: "chevron.right").font(.callout.weight(.bold)).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }.padding(.horizontal, 16).foregroundStyle(.primary).contentShape(Rectangle())
+                    }.buttonStyle(MusixPressStyle())
+                    remodelAlbumRail(pair.items)
+                }
+            }
+            ForEach(genres, id: \.self) { genre in
+                if let genreLists = novedadesFeed.genreLists[genre], !genreLists.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(genre).font(.title2.weight(.bold)).padding(.horizontal, 16)
+                        remodelListRail(genreLists)
+                    }
+                }
+            }
+            if !novedadesFeed.releases.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    remodelHeader(L("Novedades para ti"), albums: novedadesFeed.releases)
+                    remodelAlbumRail(Array(novedadesFeed.releases.prefix(12)))
+                }
+            }
+            if let artist = topArtist, !fanMixes.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L("Les gusta a los fans de") + " " + artist).font(.title2.weight(.bold)).padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(alignment: .top, spacing: 14) {
+                            ForEach(fanMixes) { mix in
+                                Button {
+                                    Haptics.select()
+                                    if let first = mix.tracks.first { library.startOnline(first, list: mix.tracks) }
+                                    openPlayer()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .bottomLeading) {
+                                            AsyncImage(url: mix.artworkURL, transaction: Transaction(animation: .easeOut(duration: 0.25))) { phase in
+                                                if let image = phase.image {
+                                                    image.resizable().scaledToFill().transition(.opacity)
+                                                } else {
+                                                    Image(systemName: "sparkles").font(.title2).foregroundStyle(.white.opacity(0.75))
+                                                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(white: 0.13))
+                                                }
+                                            }
+                                            LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .center, endPoint: .bottom)
+                                            Text(mix.title).font(.subheadline.weight(.bold)).foregroundStyle(.white).lineLimit(1).padding(10)
+                                        }
+                                        .frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 12))
+                                        Text(mix.subtitle).font(.caption).foregroundStyle(.secondary)
+                                            .lineLimit(1).frame(width: 150, alignment: .leading)
+                                    }
+                                }
+                                .buttonStyle(MusixPressStyle())
+                            }
+                        }.padding(.horizontal, 16)
+                    }
+                }
+            }
+            if (streamingHome.loading || novedadesFeed.loading) && streamingHome.tracks.isEmpty && novedadesFeed.releases.isEmpty { HomeLoadingRow() }
+        }
+    }
     /// b143 (punto 4): la música en línea vive aquí; Inicio queda solo con lo offline.
     private var novedadesScreen: some View {
         NovedadesScreen(library: library, accent: accent, openPlayer: openPlayer, delete: { pendingDelete = $0 })
@@ -1082,6 +1259,18 @@ struct ContentView: View {
         IntegratedHomeObserver { catalog in inicioContent(catalog) }
             .onAppear { homeVisit += 1; onlineMixStore.refresh(library: library) }
             .fullScreenCover(isPresented: $wrappedOpen) { if let wrappedReport { WrappedView(report: wrappedReport, accent: accent) } }
+            // b234 (remodelación de Inicio): el nuevo Inicio mezcla lo tuyo con el catálogo online.
+            // Son las MISMAS cargas compartidas que pide Novedades (deduplicadas por clave y por cubo
+            // de 3 horas): si la otra pestaña ya las pidió, aquí no se repite la red.
+            .task {
+                let names = NovedadesFeed.seedArtists(library: library)
+                let genres = NovedadesFeed.topGenres(library: library)
+                let bucket = NovedadesFeed.bucket()
+                let fallback = ["Bad Bunny", "Karol G", "Rosalía", "Quevedo", "Feid", "Anuel AA"]
+                let seeds = Array(NovedadesFeed.rotated(names.isEmpty ? fallback : names, bucket: bucket).prefix(6))
+                await IntegratedStreamingCatalog.shared.load(seeds: seeds)
+                await NovedadesFeed.shared.refresh(artists: names, genres: genres)
+            }
     }
     private func inicioContent(_ streamingHome: IntegratedStreamingCatalog) -> some View {
         // b143 (punto 4): Inicio solo muestra lo offline; el catálogo en línea se muestra y carga en Novedades.
@@ -1112,6 +1301,7 @@ struct ContentView: View {
                 if seenGenres.insert(key).inserted { genreReps.append((genre, song)) }
             }
             homeInputsCache.genreReps = genreReps.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+            homeInputsCache.topGenres = NovedadesFeed.topGenres(library: library)
             homeInputsCache.revision = library.songsRevision
             homeInputsCache.visit = homeVisit
         }
@@ -1293,7 +1483,7 @@ struct ContentView: View {
                         case .recomendado:
                             if !cards.isEmpty || (streamingIntegrated && (!streamingHome.tracks.isEmpty || !streamingHome.albums.isEmpty)) {
                                 VStack(alignment: .leading, spacing: 12) {
-                                    Text(L("Recomendado para ti")).font(.title2.weight(.bold)).padding(.horizontal, 16)
+                                    Text(L("Top selecciones para ti")).font(.title2.weight(.bold)).padding(.horizontal, 16)
                                     // 3.2 beta 5: raíl editorial paginado — una tarjeta casi a todo lo ancho y la siguiente
                                     // asoma. Las sugerencias de streaming van INTERCALADAS en el mismo raíl con la misma
                                     // tarjeta editorial (requisito de integración conservado: no son un bloque aparte).
@@ -1365,7 +1555,7 @@ struct ContentView: View {
                                     NavigationLink {
                                         SmartListScreen(library: library, title: L("Canciones reproducidas recientemente"), symbol: "arrow.counterclockwise", songs: recent, accent: accent,
                                                         openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                    } label: { homeHeader(L("Reproducido recientemente")).foregroundStyle(.primary) }
+                                    } label: { homeHeader(L("Reproducciones recientes")).foregroundStyle(.primary) }
                                     NavigationLink {
                                         SmartListScreen(library: library, title: L("Canciones reproducidas recientemente"), symbol: "arrow.counterclockwise", songs: recent, accent: accent,
                                                         openPlayer: openPlayer, delete: { pendingDelete = $0 })
@@ -1470,6 +1660,10 @@ struct ContentView: View {
                         }
                     }
                 }
+                // b234 (remodelación de Inicio, fase 1 del plan aprobado): las estanterías online del
+                // vídeo (emisora personal, «Más como…», géneros, «Novedades para ti» y «fans de…») se
+                // AÑADEN debajo de las secciones de siempre; no se quita ni se toca nada de lo anterior.
+                homeRemodelOnline(catalog: streamingHome, dailyMix: dailyMix, top: top, neverPlayed: neverPlayed)
                 if streamingIntegrated {
                     HomeStreamingExplore(library: library, accent: accent, openPlayer: openPlayer)
                     if streamingHome.tracks.count > 12 {
@@ -2628,6 +2822,8 @@ struct ContentView: View {
     @State private var homeRecsCache = HomeRecsCache()
     /// 4.0.0 b199 (BUILD 9): mezclas de descubrimiento «Nuevo para ti» de Inicio (store compartido con Novedades desde b201).
     @ObservedObject private var onlineMixStore = OnlineMixStore.shared
+    /// b234 (remodelación de Inicio): lanzamientos y listas por género para las nuevas estanterías.
+    @ObservedObject private var novedadesFeed = NovedadesFeed.shared
     @State private var homeInputsCache = HomeInputsCache()
     private func groupData(isAlbum: Bool) -> (groups: [String: [Song]], keys: [String]) {
         let sortRaw = isAlbum ? albumSort : artistSort
@@ -3057,6 +3253,9 @@ final class HomeInputsCache {
     var neverPlayed: [Song] = []
     /// 4.0.0 beta 4 rehecho (punto 6): géneros reales de la biblioteca con una canción de muestra.
     var genreReps: [(String, Song)] = []
+    /// b234: los 3 géneros más presentes (misma función determinista que usa la carga del feed), para
+    /// que las estanterías por género de Inicio no reescaneen la biblioteca en cada render.
+    var topGenres: [String] = []
 }
 final class HomeRecsCache {
     var revision = -1
@@ -6448,7 +6647,7 @@ struct AboutView: View {
                     Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 72, height: 72)
                     Text("Musyx").font(Font.system(size: 44, weight: .bold))
                 }.padding(.top, 28)
-                Text("Versión 4.0.0 beta 4 · b233").font(.subheadline).foregroundStyle(.secondary)
+                Text("Versión 4.0.0 beta 4 · b234").font(.subheadline).foregroundStyle(.secondary)
                 Text("Tu música, sin suscripción.").font(.musixSerif(.title3, .semibold)).multilineTextAlignment(.center)
                 VStack(alignment: .leading, spacing: 10) {
                     Label("MP3, M4A, WAV, FLAC y vídeos como audio", systemImage: "music.note")
@@ -8950,8 +9149,8 @@ enum HomeSection: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .recomendado: return L("Recomendado para ti")
-        case .recientes: return L("Reproducido recientemente")
+        case .recomendado: return L("Top selecciones para ti")
+        case .recientes: return L("Reproducciones recientes")
         case .principales: return L("Canciones principales")
         case .favoritos: return L("Favoritos")
         case .nunca: return L("Nunca reproducidos")

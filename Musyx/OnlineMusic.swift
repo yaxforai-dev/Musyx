@@ -9051,6 +9051,9 @@ struct AMSongColumns: View {
     static let shared = NovedadesFeed()
     @Published private(set) var releases: [ArtistAlbum] = []
     @Published private(set) var lists: [PublicPlaylist] = []
+    /// b234 (remodelación de Inicio): las mismas listas de arriba, pero recordando el género de cada
+    /// consulta, para las estanterías por género de Inicio. Máximo 4 consultas como siempre; sin carga extra.
+    @Published private(set) var genreLists: [String: [PublicPlaylist]] = [:]
     @Published private(set) var loading = false
     private var loadedBucket = -1
     private var loadedKey = ""
@@ -9064,6 +9067,34 @@ struct AMSongColumns: View {
     }
     static func rotated(_ names: [String], bucket: Int) -> [String] {
         names.sorted { seed($0 + "|\(bucket)") < seed($1 + "|\(bucket)") }
+    }
+    /// b234: artistas semilla del catálogo (primero los que más escuchas según tus estadísticas, luego
+    /// los de tu biblioteca). Compartido por Inicio y Novedades para que ambos pidan la MISMA carga.
+    static func seedArtists(library: MusicLibrary) -> [String] {
+        var seen = Set<String>()
+        var names: [String] = []
+        if ListeningStats.enabled {
+            for stat in ListeningStats.shared.topArtists(14) where !stat.name.isEmpty && seen.insert(ArtistCredit.key(stat.name)).inserted {
+                names.append(stat.name)
+            }
+        }
+        for song in library.songs.reversed() {
+            for name in ArtistCredit.names(song.displayArtist) where !name.isEmpty && name != "Archivo local" && seen.insert(ArtistCredit.key(name)).inserted {
+                names.append(name)
+                if names.count >= 14 { return names }
+            }
+        }
+        return names
+    }
+    /// b234: géneros más presentes de tu biblioteca (máx. 3), compartido por Inicio y Novedades.
+    static func topGenres(library: MusicLibrary) -> [String] {
+        var counts: [String: Int] = [:]
+        for song in library.songs {
+            if let genre = song.genre?.trimmingCharacters(in: .whitespaces), !genre.isEmpty { counts[genre, default: 0] += 1 }
+        }
+        // b234: desempate por nombre — la misma biblioteca da SIEMPRE la misma lista (Inicio y Novedades
+        // piden las estanterías por género con estas claves; un orden al azar en los empates las rompería).
+        return counts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(3).map { $0.key }
     }
     func refresh(artists: [String], genres: [String]) async {
         let bucket = Self.bucket()
@@ -9086,14 +9117,27 @@ struct AMSongColumns: View {
         releases = found.filter { ids.insert($0.id).inserted }.sorted { (Self.date($0) ?? .distantPast) > (Self.date($1) ?? .distantPast) }
         // Listas públicas: consultas distintas en cada cubo (géneros y artistas que escuchas), con carátula.
         let year = Calendar.current.component(.year, from: Date())
-        var queries = genres.map { "\($0) mix" } + genres.map { "éxitos \($0) \(year)" } + picked.prefix(4).map { "\($0) mix" }
-        queries = Array(Self.rotated(queries, bucket: bucket).prefix(4))
+        // b234: cada consulta recuerda su género (si tiene) para rellenar genreLists además de lists.
+        var queries: [(genre: String?, text: String)] = genres.prefix(2).flatMap { [(genre: String?.some($0), text: "\($0) mix"), (genre: String?.some($0), text: "éxitos \($0) \(year)")] }
+        queries += picked.prefix(4).map { (genre: String?.none, text: "\($0) mix") }
+        queries = Array(queries.map { (seed: Self.seed(($0.genre ?? "") + "|" + $0.text + "|\(bucket)"), item: $0) }.sorted { $0.seed < $1.seed }.prefix(4).map { $0.item })
         var gathered: [PublicPlaylist] = []
+        var byGenre: [String: [PublicPlaylist]] = [:]
         for query in queries {
-            if let result = try? await OnlineCatalog.shared.publicPlaylists(query) { gathered.append(contentsOf: result.filter { $0.artworkURL != nil }.prefix(4)) }
+            if let result = try? await OnlineCatalog.shared.publicPlaylists(query.text) {
+                let usable = result.filter { $0.artworkURL != nil }.prefix(4).map { $0 }
+                gathered.append(contentsOf: usable)
+                if let genre = query.genre { byGenre[genre, default: []].append(contentsOf: usable) }
+            }
         }
         var listIDs = Set<String>()
         lists = gathered.filter { listIDs.insert($0.id).inserted }
+        var cleaned: [String: [PublicPlaylist]] = [:]
+        for (genre, genreResults) in byGenre {
+            var seen = Set<String>()
+            cleaned[genre] = genreResults.filter { seen.insert($0.id).inserted }
+        }
+        genreLists = cleaned
         loadedBucket = bucket; loadedKey = key
     }
 }
@@ -9133,33 +9177,9 @@ struct NovedadesScreen: View {
         }
         return out
     }
-    private func artistNames() -> [String] {
-        var seen = Set<String>()
-        var names: [String] = []
-        // b201 (feedback suyo: «siempre las mismas canciones y casi todas del mismo cantante»):
-        // primero entran los artistas que MÁS escuchas según tus estadísticas (variedad real),
-        // luego los de la biblioteca como antes. Antes salían solo del orden de la biblioteca y
-        // si lo último añadido era de un solo cantante, toda la pantalla era de ese cantante.
-        if ListeningStats.enabled {
-            for stat in ListeningStats.shared.topArtists(14) where !stat.name.isEmpty && seen.insert(ArtistCredit.key(stat.name)).inserted {
-                names.append(stat.name)
-            }
-        }
-        for song in library.songs.reversed() {
-            for name in ArtistCredit.names(song.displayArtist) where !name.isEmpty && name != "Archivo local" && seen.insert(ArtistCredit.key(name)).inserted {
-                names.append(name)
-                if names.count >= 14 { return names }
-            }
-        }
-        return names
-    }
-    private func topGenres() -> [String] {
-        var counts: [String: Int] = [:]
-        for song in library.songs {
-            if let genre = song.genre?.trimmingCharacters(in: .whitespaces), !genre.isEmpty { counts[genre, default: 0] += 1 }
-        }
-        return counts.sorted { $0.value > $1.value }.prefix(3).map { $0.key }
-    }
+    // b234: la lógica vive en NovedadesFeed (estáticas) para que Inicio pida la misma carga.
+    private func artistNames() -> [String] { NovedadesFeed.seedArtists(library: library) }
+    private func topGenres() -> [String] { NovedadesFeed.topGenres(library: library) }
     var body: some View {
         let thisWeek = feed.releases.filter { age($0) <= 21 }
         let recent = feed.releases.filter { age($0) <= 120 }
@@ -9248,6 +9268,31 @@ struct NovedadesScreen: View {
         await feed.refresh(artists: names, genres: genres)
         await catalog.load(seeds: seeds)
         mixes.refresh(library: library)
+    }
+}
+
+/// b234 (remodelación de Inicio): pantalla completa con TODOS los álbumes de una estantería
+/// («Novedades para ti», «Más como…», «Les gusta a los fans de…»). Filas con carátula, como las
+/// listas de canciones del vídeo de referencia.
+struct AlbumListScreen: View {
+    @ObservedObject var library: MusicLibrary
+    let title: String
+    let albums: [ArtistAlbum]
+    let accent: Color
+    var body: some View {
+        List(albums) { album in
+            NavigationLink { ArtistAlbumScreen(library: library, album: album, accent: accent, channel: nil) } label: {
+                HStack(spacing: 12) {
+                    OnlineCover(url: album.artworkURL, image: nil, size: 56, accent: accent).clipShape(RoundedRectangle(cornerRadius: 6))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(album.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                        Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }.listRowBackground(Color(white: 0.11))
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden).background(Color.black)
+        .navigationTitle(title)
     }
 }
 

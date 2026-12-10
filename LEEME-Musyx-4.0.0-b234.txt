@@ -1,0 +1,24 @@
+MUSYX 4.0.0 · build 234
+ESTADO: ESCRITO, SIN COMPILAR NI PROBAR (el runner está apagado; cuando vuelva, la CI compilará esta build).
+
+REMODELACIÓN DE INICIO — FASE 1 (plan del vídeo aprobado el 10 dic). Empiezo por Inicio, como acordamos por fases; Novedades y Radio vienen en las siguientes builds.
+
+QUÉ CAMBIA EN INICIO:
+- La fila editorial paginada de arriba ahora se llama «Top selecciones para ti» (como el vídeo).
+- «Reproducido recientemente» pasa a llamarse «Reproducciones recientes». De momento sigue mostrando lo local: la app no guarda historial de reproducciones online, así que no mezclo nada inventado.
+- NUEVO bloque online debajo de las secciones de siempre (no se quita NI SE TOCA nada de lo que ya había):
+  · «Tu emisora»: tarjetas «Emisora de <tu usuario>» (o «Tu emisora» si no hay cuenta) y «Por descubrir». Tocar empieza a sonar sin parar con tus gustos (canciones online del catálogo o tu mix local si aún no cargó).
+  · «Más como <álbum>»: cabecera con carátula pequeña como el vídeo; aparece solo si un artista tiene 2 o más álbumes entre tus lanzamientos y el catálogo.
+  · Estanterías por género (hasta 3, los géneros de tu biblioteca) con playlists online reales de cada género.
+  · «Novedades para ti»: lanzamientos recientes en tarjetas cuadradas; el chevron abre la lista completa.
+  · «Les gusta a los fans de <tu artista más escuchado>»: artistas nuevos relacionados (los de «Nuevo para ti»).
+
+CÓMO FUNCIONA POR DENTRO:
+- Inicio pide las MISMAS cargas compartidas que Novedades (catálogo integrado + feed de lanzamientos), deduplicadas por clave y por cubo de 3 horas: no hay red extra por tener las dos pestañas.
+- El feed de lanzamientos ahora recuerda el género de cada consulta de playlists (máximo 4 consultas, como siempre). OJO: para eso, las consultas «éxitos <género> <año>» se cambian por «<género> mix» por género; la sección «Listas hechas para ti» de Novedades sigue saliendo con listas reales.
+- Si un dato no está (sin red, sin estadísticas, sin cuenta), esa sección no aparece, como en el resto de la app.
+
+LÍMITES DE ESTA FASE (honesto):
+- No está compilada ni probada: revísala en tu iPhone como siempre.
+- «Reproducciones recientes» no mezcla online todavía (no existe ese historial).
+- Novedades y Radio todavía tienen el diseño de b233; se remodelan en las próximas fases.
