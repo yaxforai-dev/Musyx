@@ -3293,6 +3293,46 @@ final class OnlineRangeLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     }
 }
 
+/// b234 (remodelación de Inicio, mezcla online+local pedida por el usuario): historial REAL de lo
+/// online que ha sonado. Una pista se apunta SOLO cuando el reproductor confirma que está sonando
+/// (isPlaying == true), nunca al resolver ni al precargar; la misma pista en menos de 15 minutos no
+/// duplica. Persistencia local en UserDefaults (máx. 40). No toca resolvers, sesiones ni rutas de red.
+/// b235: @MainActor explícito (mismo patrón que OnlineMixStore); en b234 la anotación de OnlinePlayback
+/// quedó pegada a esta clase por la inserción y OnlinePlayback perdió la suya (error de compilación).
+@MainActor
+final class OnlinePlayHistory: ObservableObject {
+    static let shared = OnlinePlayHistory()
+    struct Entry: Codable, Equatable { var track: OnlineTrack; var date: Date }
+    @Published private(set) var entries: [Entry] = []
+    private static let cacheKey = "home.onlineHistory.v1"
+    private var cancellables = Set<AnyCancellable>()
+    private var attached = false
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.cacheKey),
+           let saved = try? JSONDecoder().decode([Entry].self, from: data) { entries = saved }
+    }
+    func attach(to playback: OnlinePlayback) {
+        guard !attached else { return }
+        attached = true
+        Publishers.CombineLatest(playback.$track, playback.$isPlaying)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] track, isPlaying in
+                guard let self, isPlaying, let track else { return }
+                // b235: salto explícito al MainActor — el closure de sink es noaislado y record es
+                // MainActor; sin el salto, llamada cruzada síncrona.
+                Task { @MainActor in self.record(track) }
+            }
+            .store(in: &cancellables)
+    }
+    private func record(_ track: OnlineTrack) {
+        if let first = entries.first, first.track.id == track.id, first.track.source == track.source,
+           Date().timeIntervalSince(first.date) < 15 * 60 { return }
+        entries.insert(Entry(track: track, date: Date()), at: 0)
+        if entries.count > 40 { entries = Array(entries.prefix(40)) }
+        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: Self.cacheKey) }
+    }
+}
+
 @MainActor
 final class OnlinePlayback: ObservableObject {
     @Published private(set) var track: OnlineTrack?
@@ -3390,6 +3430,8 @@ final class OnlinePlayback: ObservableObject {
     @Published private(set) var wantsPlaying = false
     init() {
         attachPlayerObservers()
+        // b234: el historial de lo online que suena se engancha aquí, una sola vez por reproductor.
+        OnlinePlayHistory.shared.attach(to: self)
     }
     /// b217: los observadores del reproductor principal viven en funciones porque el Mix de
     /// streaming CAMBIA de reproductor al cruzar dos canciones: al terminar el fundido, el
@@ -9118,9 +9160,11 @@ struct AMSongColumns: View {
         // Listas públicas: consultas distintas en cada cubo (géneros y artistas que escuchas), con carátula.
         let year = Calendar.current.component(.year, from: Date())
         // b234: cada consulta recuerda su género (si tiene) para rellenar genreLists además de lists.
-        var queries: [(genre: String?, text: String)] = genres.prefix(2).flatMap { [(genre: String?.some($0), text: "\($0) mix"), (genre: String?.some($0), text: "éxitos \($0) \(year)")] }
+        // MISMAS consultas, MISMO orden de rotación y MISMO tope de 4 que siempre (semilla sobre el
+        // texto, como antes): la sección «Listas hechas para ti» de Novedades no cambia ni una lista.
+        var queries: [(genre: String?, text: String)] = genres.flatMap { [(genre: String?.some($0), text: "\($0) mix"), (genre: String?.some($0), text: "éxitos \($0) \(year)")] }
         queries += picked.prefix(4).map { (genre: String?.none, text: "\($0) mix") }
-        queries = Array(queries.map { (seed: Self.seed(($0.genre ?? "") + "|" + $0.text + "|\(bucket)"), item: $0) }.sorted { $0.seed < $1.seed }.prefix(4).map { $0.item })
+        queries = Array(queries.map { (seed: Self.seed($0.text + "|\(bucket)"), item: $0) }.sorted { $0.seed < $1.seed }.prefix(4).map { $0.item })
         var gathered: [PublicPlaylist] = []
         var byGenre: [String: [PublicPlaylist]] = [:]
         for query in queries {
@@ -9290,6 +9334,23 @@ struct AlbumListScreen: View {
                     }
                 }
             }.listRowBackground(Color(white: 0.11))
+        }
+        .listStyle(.plain).scrollContentBackground(.hidden).background(Color.black)
+        .navigationTitle(title)
+    }
+}
+/// b236: lista completa de canciones online de una sección de Inicio (chevron «Canciones de… >»,
+/// «Descubre a… >», «Canciones nuevas para ti >»). Misma fila de siempre (OnlineRow) con su menú
+/// «...»; tocar una fila suena con la lista entera.
+struct OnlineSongListScreen: View {
+    @ObservedObject var library: MusicLibrary
+    let title: String
+    let tracks: [OnlineTrack]
+    let accent: Color
+    var body: some View {
+        List(tracks) { track in
+            OnlineRow(library: library, playback: library.online, track: track, results: tracks, accent: accent)
+                .listRowBackground(Color(white: 0.11))
         }
         .listStyle(.plain).scrollContentBackground(.hidden).background(Color.black)
         .navigationTitle(title)

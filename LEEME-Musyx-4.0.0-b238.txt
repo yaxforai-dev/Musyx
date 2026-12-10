@@ -1,0 +1,12 @@
+MUSYX 4.0.0 · build 238
+ESTADO: ESCRITO, SIN COMPILAR NI PROBAR (a la espera de que arranques el Mac de pruebas para compilarla y compararla de verdad).
+
+b238 = «QUE SEA IGUAL» AL VÍDEO, segunda vuelta. Solo Inicio; Novedades y Radio no se tocan.
+
+- ORDEN COMO TU VÍDEO: Inicio ahora ABRE con «Top selecciones para ti» y debajo «Reproducciones recientes», como el primer fotograma. El saludo («Buenas noches»), las pastillas de acceso rápido, el Wrapped, «Descubre por género» y «Artistas» NO se quitan: bajan y salen después de esas dos.
+- TÍTULO DE LA TARJETA GRANDE A MEDIA TARJETA: medido sobre tu fotograma (el título va al ~42 % de la altura, no arriba). Ajustado en la tarjeta local y en la online intercalada.
+- Lo de b237 se mantiene: tarjeta alta al 62 % del ancho con asomo del 30 %, filas de canciones en columnas al 85 %, círculos de artistas de 72 pt.
+- Lo de b236 se mantiene: cero playlists, cero «Top hip hop»; álbumes y canciones reales de tus artistas y de parecidos.
+
+LÍMITES (honesto):
+- No está compilada ni probada. La comparación real contra tu vídeo se hace cuando el Mac la compile; la maqueta adjunta al mensaje ahora SÍ refleja este orden y estas proporciones, pero sigue sin ser una captura de la app.
