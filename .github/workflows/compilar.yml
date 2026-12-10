@@ -1,0 +1,129 @@
+name: Compilar Musyx
+
+on:
+  push:
+    paths-ignore:
+      - 'capturas/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: [self-hosted, macOS]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode (solo en la nube de GitHub)
+        if: runner.environment == 'github-hosted'
+        run: |
+          for X in $(ls -d /Applications/Xcode_*.app | sort -V -r); do
+            sudo xcode-select -s "$X/Contents/Developer" && break
+          done
+          xcodebuild -version
+
+      - name: Simulador de destino
+        run: |
+          xcodebuild -version
+          UDID=""
+          DESTS=$(xcodebuild -project Musyx.xcodeproj -scheme Musyx -showdestinations 2>/dev/null || true)
+          UDID=$(echo "$DESTS" | grep "platform:iOS Simulator" | grep -vi "error" | grep -v "placeholder" | grep -i "iPhone" | head -1 | sed -E 's/.*id:([0-9A-F-]{36}).*/\1/')
+          if [ -z "$UDID" ]; then
+            UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ph=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x.get("isAvailable") and "iPhone" in x["name"]]; print(ph[0] if ph else "")')
+          fi
+          if [ -z "$UDID" ]; then
+            RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]; r.sort(key=lambda x:[int(p) for p in x["version"].split(".")]); print(r[0]["identifier"])')
+            for TYPE in com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimDeviceType.iPhone-16 com.apple.CoreSimulator.SimDeviceType.iPhone-16e; do
+              UDID=$(xcrun simctl create "MusyxCI" "$TYPE" "$RUNTIME" 2>/dev/null) && break
+              UDID=""
+            done
+          fi
+          if [ -z "$UDID" ]; then echo "NO HAY SIMULADOR UTILIZABLE"; exit 1; fi
+          echo "Simulador elegido: $UDID"
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Resolver paquetes Swift
+        run: xcodebuild -project Musyx.xcodeproj -scheme Musyx -resolvePackageDependencies
+
+      - name: Compilar para simulador de iPhone (sin firma)
+        run: |
+          set -o pipefail
+          rm -rf build/DerivedData
+          xcodebuild -project Musyx.xcodeproj -scheme Musyx -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build/DerivedData \
+            ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-log.txt | tail -200
+
+      - name: Arrancar la app en el simulador y capturar
+        if: success()
+        run: |
+          APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
+          echo "App compilada en: $APP"
+          xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
+          xcrun simctl erase "$SIM_UDID" || true
+          xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl privacy "$SIM_UDID" grant notifications com.yax.musix.iphone 2>/dev/null || true
+          xcrun simctl install "$SIM_UDID" "$APP"
+          xcrun simctl launch "$SIM_UDID" com.yax.musix.iphone -noPrompt YES || true
+          sleep 18
+          mkdir -p capturas
+          FECHA=$(date +%Y%m%d-%H%M)
+          xcrun simctl io "$SIM_UDID" screenshot capturas/musyx-$FECHA.png
+          xcrun simctl terminate "$SIM_UDID" com.yax.musix.iphone || true
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot capturas/musyx-home-$FECHA.png
+          ls -la capturas/
+
+      - name: Capturas de demostracion (solo simulador, modo demo)
+        if: success()
+        run: |
+          APP_ID=com.yax.musix.iphone
+          FECHA=$(date +%Y%m%d-%H%M)
+          mkdir -p capturas/demo
+          APP=$(find build/DerivedData/Build/Products -name "Musyx.app" -maxdepth 3 | head -1)
+          xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          xcrun simctl uninstall "$SIM_UDID" $APP_ID || true
+          xcrun simctl install "$SIM_UDID" "$APP"
+          xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen seed -noPrompt YES || true
+          sleep 75
+          xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          sleep 2
+          for S in home queue queue-history video video-viejo online settings settings-biblioteca; do
+            xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen $S -noPrompt YES || true
+            if [ "$S" = online ]; then sleep 24; else sleep 16; fi
+            xcrun simctl io "$SIM_UDID" screenshot capturas/demo/$S-$FECHA-a.png || true
+            sleep 3
+            xcrun simctl io "$SIM_UDID" screenshot capturas/demo/$S-$FECHA-b.png || true
+            if [ "$S" = online ]; then
+              for i in $(seq 1 30); do sleep 2; if grep -q "RESULTADO:" "$(xcrun simctl get_app_container "$SIM_UDID" $APP_ID data)/Documents/online.txt" 2>/dev/null; then break; fi; done
+              cp "$(xcrun simctl get_app_container "$SIM_UDID" $APP_ID data)/Documents/online.txt" capturas/demo/online-$FECHA.txt || true
+            fi
+            xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+            sleep 2
+          done
+          xcrun simctl launch "$SIM_UDID" $APP_ID -demoScreen ytdl -noPrompt YES || true
+          for i in $(seq 1 75); do sleep 5; if grep -q "AUDIO:" "$(xcrun simctl get_app_container "$SIM_UDID" $APP_ID data)/Documents/ytdl.txt" 2>/dev/null; then break; fi; done
+          echo "=== RESULTADO DESCARGA YOUTUBE (simulador, red del Mac de CI) ==="
+          cat "$(xcrun simctl get_app_container "$SIM_UDID" $APP_ID data)/Documents/ytdl.txt" || echo "sin fichero"
+          cp "$(xcrun simctl get_app_container "$SIM_UDID" $APP_ID data)/Documents/ytdl.txt" capturas/demo/ytdl-$FECHA.txt || true
+          xcrun simctl terminate "$SIM_UDID" $APP_ID || true
+          ls -la capturas/demo/
+
+      - name: Guardar captura en el repo
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add capturas/
+          git commit -m "Captura de la app compilada en simulador [skip ci]" || echo "sin captura nueva"
+          git push
+
+      - name: Subir log completo como artefacto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build-log.txt
+          retention-days: 7
