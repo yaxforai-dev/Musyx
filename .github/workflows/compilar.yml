@@ -34,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -project Musyx.xcodeproj -scheme Musyx -configuration Debug \
-            -destination "platform=iOS Simulator,id=$MUSYX_SIM" -derivedDataPath "$RUNNER_TEMP/MusyxBuild" \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath "$RUNNER_TEMP/MusyxBuild" \
             CODE_SIGNING_ALLOWED=NO \
             'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) DEBUG MUSYX_VISUAL_TEST' build \
             > "$RUNNER_TEMP/MusyxBuild.log" 2>&1 || { tail -n 150 "$RUNNER_TEMP/MusyxBuild.log"; exit 1; }
