@@ -2890,6 +2890,9 @@ final class MusicLibrary: ObservableObject {
         if changed { songs = all; try? save() }
     }
     func fillMissingGenres() {
+        #if MUSYX_VISUAL_TEST
+        return
+        #else
         guard genreTagTask == nil else { return }
         genreTagTask = Task { [weak self] in
             // El arranque NO espera a esto: se deja pasar un rato antes de empezar y todo corre por lotes, cediendo el hilo.
@@ -2960,6 +2963,7 @@ final class MusicLibrary: ObservableObject {
                 self?.fillMissingGenres()
             }
         }
+        #endif
     }
     static let audioExtensions: Set<String> = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "aifc", "caf", "flac"]
     static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
@@ -5316,5 +5320,33 @@ extension MusicLibrary {
     func demoPlay(_ song: Song) { playFromStart(song) }
     func demoSetHistory(_ ids: [UUID]) { history = ids }
     func demoDropVideoCopy(_ song: Song) { removeVideoCopies(song.id) }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator) && MUSYX_VISUAL_TEST
+extension MusicLibrary {
+    func seedInicioPreview() -> Bool {
+        var list = songs.sorted { $0.title < $1.title }
+        guard list.count == 12, list.allSatisfy({ $0.title.hasPrefix("Demo ") && $0.onlineTrack == nil }) else { return false }
+        let artists = ["Luna de muestra", "Brisa de muestra", "Norte de muestra"]
+        let albums = ["Luz azul", "A contraluz", "Costa dorada", "Cielo abierto", "Noche sin fin", "En el aire"]
+        let genres = ["Dance", "Reggaetón", "Pop español", "Rap latino", "Pop latino", "Trap latino"]
+        for i in list.indices {
+            list[i].artist = artists[(i / 2) % artists.count]
+            list[i].album = albums[i / 2]
+            list[i].genre = genres[i / 2]
+            ListeningStats.shared.seedInicioPreview(list[i], plays: list.count - i)
+        }
+        songs = list
+        history = list.dropFirst().prefix(6).map { $0.id }
+        let first = list[0]
+        sessionRestoring = true
+        defer { sessionRestoring = false }
+        do {
+            try lanes[active].load(directory.appendingPathComponent(first.filename), id: first.id)
+            queueIDs = list.map { $0.id }; currentID = first.id; duration = lanes[active].length
+            return true
+        } catch { return false }
+    }
 }
 #endif

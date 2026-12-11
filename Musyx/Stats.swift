@@ -1210,3 +1210,15 @@ struct MusyxCloudSelection: Codable, Equatable {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator) && MUSYX_VISUAL_TEST
+extension ListeningStats {
+    func seedInicioPreview(_ song: Song, plays: Int) {
+        let key = Self.key(title: song.displayTitle, artist: song.displayArtist)
+        var entry = TrackStat(title: song.displayTitle, artist: song.displayArtist)
+        entry.plays = plays; entry.seconds = Double(plays * 120)
+        entry.byYear[String(WrappedReport.seasonYear())] = YearSplit(plays: plays, seconds: entry.seconds)
+        tracks[key] = entry
+    }
+}
+#endif

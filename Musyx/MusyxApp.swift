@@ -23,7 +23,9 @@ struct MusixApp: App {
     private var library: MusicLibrary { MusixPlaybackOwner.library }
     @Environment(\.scenePhase) private var scenePhase
     init() {
+        #if !MUSYX_VISUAL_TEST
         MusyxAccount.configure()
+        #endif
         // 3.2 beta: the default URL cache is tiny (512 KB memory / 10 MB disk), so streaming covers were downloaded again and again.
         URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 400 * 1024 * 1024)
         let ud = UserDefaults.standard
@@ -41,6 +43,9 @@ struct MusixApp: App {
     }
     var body: some Scene {
         WindowGroup {
+            #if DEBUG && targetEnvironment(simulator) && MUSYX_VISUAL_TEST
+            HomeSimulatorPreview(library: library)
+            #else
             ContentView(library: library)
             #if os(macOS)
             .frame(minWidth: 860, minHeight: 560)
@@ -96,6 +101,7 @@ struct MusixApp: App {
                     else if phase == .inactive { library.persistSession(); library.persistEQNow() }
                     else if phase == .active { ListenNudge.cancel(); MusicLibrary.shared = library; library.reapplyEQ() }
                 }
+            #endif
         }
         #if os(macOS)
         .defaultSize(width: 1180, height: 760)
@@ -492,7 +498,7 @@ enum NowPlayingActivity {
     }
 }
 
-#if DEBUG && targetEnvironment(simulator)
+#if DEBUG && targetEnvironment(simulator) && !MUSYX_VISUAL_TEST
 /// b214: modo demostración SOLO para el simulador del CI (argumento de arranque -demoScreen). Crea canciones y vídeos de prueba generados
 /// por código, abre cada pantalla y deja que el CI haga la captura. No existe fuera de Debug + simulador.
 enum DemoMode {
@@ -708,6 +714,44 @@ enum DemoMode {
         if screen == "queue-history" {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             post("queue-history")
+        }
+    }
+}
+#endif
+
+#if DEBUG && targetEnvironment(simulator) && MUSYX_VISUAL_TEST
+@MainActor private struct HomeSimulatorPreview: View {
+    let library: MusicLibrary
+    @State private var ready = false
+    @State private var error = false
+    private static func fixtureWAV(_ name: String, _ freq: Double, _ seconds: Int) -> URL? {
+        let rate = 22050
+        let count = rate * seconds
+        var data = Data()
+        func u32(_ value: UInt32) { var x = value.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func u16(_ value: UInt16) { var x = value.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        data.append("RIFF".data(using: .ascii)!); u32(UInt32(36 + count * 2)); data.append("WAVEfmt ".data(using: .ascii)!)
+        u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        data.append("data".data(using: .ascii)!); u32(UInt32(count * 2))
+        var samples = [Int16](repeating: 0, count: count)
+        for index in 0..<count { samples[index] = Int16(sin(2 * Double.pi * freq * Double(index) / Double(rate)) * 1000) }
+        samples.withUnsafeBytes { data.append(contentsOf: $0) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".wav")
+        do { try data.write(to: url); return url } catch { return nil }
+    }
+    var body: some View {
+        Group {
+            if ready { ContentView(library: library) }
+            else if error { Text("No se pudo preparar la prueba visual") }
+            else { ProgressView("Preparando la prueba visual") }
+        }.task {
+            guard !ready, !error else { return }
+            if library.songs.isEmpty {
+                let urls = (0..<12).compactMap { Self.fixtureWAV(String(format: "Demo %02d", $0 + 1), 220 + Double($0) * 19, 2) }
+                await library.importFiles(urls)
+            }
+            guard library.seedInicioPreview() else { error = true; return }
+            ready = true
         }
     }
 }

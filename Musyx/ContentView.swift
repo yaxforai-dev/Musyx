@@ -1080,440 +1080,447 @@ struct ContentView: View {
     }
     private var inicioScreen: some View {
         IntegratedHomeObserver { catalog in inicioContent(catalog) }
-            .onAppear { homeVisit += 1; onlineMixStore.refresh(library: library) }
+            #if !MUSYX_VISUAL_TEST
+            .onAppear { onlineMixStore.refresh(library: library) }
+            #endif
             .fullScreenCover(isPresented: $wrappedOpen) { if let wrappedReport { WrappedView(report: wrappedReport, accent: accent) } }
     }
-    private func inicioContent(_ streamingHome: IntegratedStreamingCatalog) -> some View {
-        // b143 (punto 4): Inicio solo muestra lo offline; el catálogo en línea se muestra y carga en Novedades.
-        let streamingIntegrated = false
-        let recent = library.homeHistory
-        let stats = ListeningStats.shared
-        if homeInputsCache.revision != library.songsRevision || homeInputsCache.visit != homeVisit {
-            let all = library.songs
-            var byStatsKey: [String: Song] = [:]
-            for song in all {
-                let key = ListeningStats.key(title: song.displayTitle, artist: song.displayArtist)
-                if byStatsKey[key] == nil { byStatsKey[key] = song }
+    // Inicio: composición propia sobre las fuentes ya cargadas por esta pantalla.
+    private enum HomeRecord: Identifiable {
+        case local(Song), localAlbum(Song), remote(OnlineTrack), remoteAlbum(ArtistAlbum)
+        var id: String {
+            switch self {
+            case .local(let song): return "song-\(song.id)"
+            case .localAlbum(let song): return "album-\(song.albumGroupKey)"
+            case .remote(let track): return "track-\(track.source.rawValue)-\(track.id)"
+            case .remoteAlbum(let album): return "release-\(album.id)"
             }
-            homeInputsCache.favorites = all.filter { $0.favorite == true }
-            homeInputsCache.top = ListeningStats.enabled ? stats.topSongs(20).compactMap {
-                byStatsKey[ListeningStats.key(title: $0.title, artist: $0.artist)]
-            } : []
-            homeInputsCache.neverPlayed = ListeningStats.enabled ? all.filter {
-                (stats.tracks[ListeningStats.key(title: $0.displayTitle, artist: $0.displayArtist)]?.plays ?? 0) == 0
-            } : []
-            // 4.0.0 beta 4 rehecho (punto 6): géneros presentes de verdad (los que traen los
-            // archivos + los que rellena el etiquetado vía iTunes), con una carátula de muestra.
-            var seenGenres = Set<String>()
-            var genreReps: [(String, Song)] = []
-            for song in all {
-                guard let genre = song.genre, !genre.isEmpty else { continue }
-                let key = genre.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es_ES"))
-                if seenGenres.insert(key).inserted { genreReps.append((genre, song)) }
-            }
-            homeInputsCache.genreReps = genreReps.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
-            homeInputsCache.revision = library.songsRevision
-            homeInputsCache.visit = homeVisit
         }
-        let favorites = homeInputsCache.favorites
-        let top = homeInputsCache.top
-        let neverPlayed = homeInputsCache.neverPlayed
-        let novedades = Array(library.songs.suffix(25).reversed())
-        // 3.0.0 Beta 2 (build 68): álbumes de los artistas que más escuchas y un mix diario personal,
-        // con los datos REALES de ListeningStats y tu biblioteca. Sin IA, sin servidor y sin red; si no
-        // hay escuchas todavía, no se muestra nada (igual que las tarjetas de arriba). El cálculo va
-        // cacheado (HomeRecsCache): no se repite en cada render, solo cuando cambia algo de verdad.
-        let dayStamp = Int(Date().timeIntervalSince1970 / 10800) // b144: cubo de 3 horas (antes 1 día): las recomendaciones se rehacen varias veces al día
-        if homeRecsCache.revision != library.songsRevision || homeRecsCache.day != dayStamp
-            || homeRecsCache.visit != homeVisit {
-            var newRecs: [(key: String, album: String, artist: String, artworkSong: Song?)] = []
-            var newMix: [Song] = []
-            if ListeningStats.enabled {
-                let wantedArtists = Set(ListeningStats.shared.topArtists(8).map { ArtistCredit.key($0.name) })
-                if !wantedArtists.isEmpty {
-                    var byAlbum: [String: (songs: [Song], seconds: Double)] = [:]
-                    for song in library.songs where song.album?.isEmpty == false {
-                        guard wantedArtists.contains(ArtistCredit.key(ArtistCredit.primary(song.displayArtist))) else { continue }
-                        byAlbum[song.albumGroupKey, default: ([], 0)].songs.append(song)
-                        byAlbum[song.albumGroupKey]?.seconds += ListeningStats.shared.tracks[ListeningStats.key(title: song.displayTitle, artist: song.displayArtist)]?.seconds ?? 0
+        var title: String {
+            switch self {
+            case .local(let song): return song.displayTitle
+            case .localAlbum(let song): return song.album ?? song.displayTitle
+            case .remote(let track): return track.title
+            case .remoteAlbum(let album): return album.title
+            }
+        }
+        var artist: String {
+            switch self {
+            case .local(let song), .localAlbum(let song): return song.displayArtist
+            case .remote(let track): return track.artist
+            case .remoteAlbum(let album): return album.artist
+            }
+        }
+        var identity: String { ArtistCredit.key(title) + "|" + ArtistCredit.key(artist) }
+    }
+    private func classifiedHomeRecords(_ records: [HomeRecord]) -> [HomeRecord] {
+        var seen = Set<String>()
+        return records.filter { seen.insert($0.identity).inserted }
+    }
+    private func homeTitleNew(_ title: String, chevron: Bool = false) -> some View {
+        HStack(spacing: 5) {
+            Text(title).font(.system(size: 19, weight: .semibold)).lineLimit(2)
+            if chevron { Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary) }
+        }.foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .leading)
+    }
+    @ViewBuilder private func homeArtworkNew(_ record: HomeRecord, side: CGFloat) -> some View {
+        Group {
+            switch record {
+            case .local(let song), .localAlbum(let song): CoverView(image: library.artwork[song.id], size: side, accent: accent)
+            case .remote(let track): OnlineCover(url: track.artworkURL, image: nil, size: side, accent: accent, fallbackURL: track.ytThumbFallback)
+            case .remoteAlbum(let album): OnlineCover(url: album.artworkURL, image: nil, size: side, accent: accent)
+            }
+        }.frame(width: side, height: side).clipped()
+    }
+    private func homeRecordCardNew(_ record: HomeRecord, side: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            homeArtworkNew(record, side: side).clipShape(RoundedRectangle(cornerRadius: 6)).padding(.bottom, 5)
+            homeTrackTitleNew(record).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).lineLimit(1)
+            Text(record.artist).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+        }.frame(width: side, alignment: .leading).contentShape(Rectangle())
+    }
+    @ViewBuilder private func homeTrackTitleNew(_ record: HomeRecord) -> some View {
+        switch record {
+        case .local(let song): explicitTitle(song)
+        case .remote(let track): explicitTitle(track)
+        default: Text(record.title)
+        }
+    }
+    @ViewBuilder private func homeRecordLinkNew<Card: View>(_ record: HomeRecord, context: [HomeRecord], @ViewBuilder label: () -> Card) -> some View {
+        switch record {
+        case .local(let song):
+            Button {
+                let list = context.compactMap { item -> Song? in if case .local(let track) = item { return track }; return nil }
+                library.requestPlay(song, in: list); openPlayer()
+            } label: { label() }.buttonStyle(.plain)
+            .contextMenu {
+                Button { library.playNext(song) } label: { Label(L("Reproducir siguiente"), systemImage: "text.line.first.and.arrowtriangle.forward") }
+                Button { library.enqueue(song) } label: { Label(L("Añadir a la cola"), systemImage: "text.badge.plus") }
+            }
+        case .localAlbum(let song):
+            NavigationLink {
+                DetailSongScreen(library: library, title: record.title, groupKey: song.albumGroupKey, isAlbum: true, accent: accent,
+                                 openPlayer: openPlayer, delete: { pendingDelete = $0 }).miniPlayerInset()
+            } label: { label() }.buttonStyle(.plain)
+            .contextMenu {
+                let pin = BiblioPin(kind: .album, value: song.albumGroupKey)
+                Button { BiblioPins.toggle(pin) } label: { Label(BiblioPins.contains(pin) ? L("Dejar de fijar") : L("Fijar en Biblioteca"), systemImage: "pin") }
+            }
+        case .remote(let track):
+            Button {
+                let list = context.compactMap { item -> OnlineTrack? in if case .remote(let value) = item { return value }; return nil }
+                library.startOnline(track, list: list); openPlayer()
+            } label: { label() }.buttonStyle(.plain)
+        case .remoteAlbum(let album):
+            NavigationLink { ArtistAlbumScreen(library: library, album: album, accent: accent, channel: nil) } label: { label() }.buttonStyle(.plain)
+        }
+    }
+    private func homeRailNew<Heading: View>(_ records: [HomeRecord], side: CGFloat, @ViewBuilder heading: () -> Heading) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            heading().padding(.horizontal, 19)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 11) {
+                    ForEach(records.prefix(12)) { record in
+                        homeRecordLinkNew(record, context: records) { homeRecordCardNew(record, side: side) }
                     }
-                    for (key, value) in byAlbum.sorted(by: { $0.value.seconds > $1.value.seconds }).prefix(6) {
-                        let rep = value.songs[0]
-                        newRecs.append((key, rep.album ?? "", rep.displayArtist, rep))
+                }.padding(.horizontal, 19)
+            }
+        }
+    }
+    private func homeRailNew(_ title: String, records: [HomeRecord], side: CGFloat) -> some View {
+        homeRailNew(records, side: side) { homeTitleNew(title) }
+    }
+    private func homePosterArt(_ colors: [Color]) -> some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            ZStack {
+                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+                Ellipse().fill(colors[1].opacity(0.75)).frame(width: w * 0.96, height: h * 0.8)
+                    .rotationEffect(.degrees(-28)).blur(radius: 26).offset(x: w * 0.36, y: -h * 0.13)
+                Ellipse().fill(colors[0].opacity(0.86)).frame(width: w, height: h * 0.72)
+                    .rotationEffect(.degrees(-28)).blur(radius: 14).offset(x: -w * 0.37, y: -h * 0.06)
+                LinearGradient(colors: [.clear, .black.opacity(0.3)], startPoint: .center, endPoint: .bottom)
+            }.frame(width: w, height: h).clipped()
+        }.accessibilityHidden(true)
+    }
+    private func homeHeroNew(_ title: String, subtitle: String, detail: String, colors: [Color], width: CGFloat) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            homePosterArt(colors)
+            Text(title).font(.system(size: width * 0.112, weight: .bold)).multilineTextAlignment(.center)
+                .lineLimit(3).minimumScaleFactor(0.72).padding(.horizontal, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(subtitle)
+                Text(detail).lineLimit(3)
+            }.font(.system(size: 12)).foregroundStyle(.white.opacity(0.82)).padding(15)
+        }.foregroundStyle(.white).frame(width: width, height: width * 1.335)
+            .clipShape(RoundedRectangle(cornerRadius: 14)).accessibilityElement(children: .combine)
+    }
+    private func homeHeroRailNew(title: String, essentials: [Song], albums: [HomeRecord], width: CGFloat) -> some View {
+        let purple = [Color(red: 0.27, green: 0.12, blue: 0.52), Color(red: 0.70, green: 0.51, blue: 0.50), Color(red: 0.16, green: 0.14, blue: 0.30)]
+        return VStack(alignment: .leading, spacing: 13) {
+            homeTitleNew(title).padding(.horizontal, 19)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 11) {
+                    if !essentials.isEmpty {
+                        let title = L("Tus imprescindibles")
+                        NavigationLink {
+                            HomeMixScreen(library: library, title: title, songs: essentials, colors: purple, accent: accent,
+                                          openPlayer: openPlayer, delete: { pendingDelete = $0 })
+                                .modifier(ZoomDestModifier(id: "inicio-essentials", ns: homeNS))
+                        } label: {
+                            homeHeroNew(L("Tus") + "\n" + L("imprescindibles"), subtitle: L("Hecho para ti"), detail: homeArtistLine(essentials, max: 6), colors: purple, width: width)
+                                .modifier(ZoomSourceModifier(id: "inicio-essentials", ns: homeNS))
+                        }.buttonStyle(.plain)
+                    }
+                    ForEach(albums.prefix(6)) { album in
+                        homeRecordLinkNew(album, context: albums) {
+                            ZStack(alignment: .bottomLeading) {
+                                homeArtworkNew(album, side: width).frame(maxHeight: .infinity, alignment: .top)
+                                LinearGradient(colors: [.clear, Color(white: 0.1).opacity(0.98)], startPoint: .top, endPoint: .bottom)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(album.title).font(.system(size: 22, weight: .bold)).lineLimit(2)
+                                    Text(album.artist).font(.system(size: 12)).lineLimit(1).foregroundStyle(.white.opacity(0.76))
+                                }.padding(15)
+                            }.foregroundStyle(.white).frame(width: width, height: width * 1.335)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                    }
+                }.scrollTargetLayout()
+            }.contentMargins(.horizontal, 19, for: .scrollContent).scrollTargetBehavior(.viewAligned)
+        }
+    }
+    private func homeYearCardNew(_ year: Int, art: UIImage?, width: CGFloat, replay: Bool) -> some View {
+        let colors = replay ? [Color(red: 0.30, green: 0.55, blue: 0.51), Color(red: 0.68, green: 0.55, blue: 0.23), Color(red: 0.43, green: 0.23, blue: 0.32)]
+            : [Color(red: 0.10, green: 0.20, blue: 0.38), Color(red: 0.31, green: 0.44, blue: 0.61), Color(red: 0.12, green: 0.17, blue: 0.31)]
+        return ZStack(alignment: .bottomLeading) {
+            homePosterArt(colors)
+            if !replay, let art {
+                Image(uiImage: art).resizable().scaledToFill().frame(width: width, height: width * 1.12).clipped().opacity(0.52)
+                    .accessibilityHidden(true)
+                LinearGradient(colors: [.clear, colors[0].opacity(0.88)], startPoint: .center, endPoint: .bottom)
+            }
+            VStack(alignment: replay ? .leading : .center, spacing: 8) {
+                Spacer(minLength: 0)
+                if replay { Text(L("Replay")).font(.system(size: 20, weight: .semibold)).foregroundStyle(.white.opacity(0.87)) }
+                Text(year.formatted(.number.grouping(.never))).font(.system(size: width * (replay ? 0.28 : 0.31), weight: replay ? .medium : .black, design: .rounded))
+                    .tracking(-width * 0.023).lineLimit(1).minimumScaleFactor(0.6)
+                Spacer(minLength: 0)
+                Text(replay ? L("Tu música favorita") : L("Tu año en Musyx")).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.8))
+            }.frame(maxWidth: .infinity, alignment: replay ? .leading : .center).padding(18)
+        }.foregroundStyle(.white).frame(width: width, height: width * (replay ? 1.335 : 1.12))
+            .clipShape(RoundedRectangle(cornerRadius: 15)).accessibilityElement(children: .combine)
+    }
+    private func homeLocalSectionNew(_ title: String, symbol: String, songs: [Song], side: CGFloat) -> some View {
+        homeRailNew(songs.map(HomeRecord.local), side: side) {
+            NavigationLink {
+                SmartListScreen(library: library, title: title, symbol: symbol, songs: songs, accent: accent,
+                                openPlayer: openPlayer, delete: { pendingDelete = $0 })
+            } label: { homeTitleNew(title, chevron: true) }.buttonStyle(.plain)
+        }
+    }
+    private func homeRecentNew(_ songs: [Song], side: CGFloat) -> some View {
+        let covers = classifiedHomeRecords(songs.map(HomeRecord.local))
+        return homeRailNew(covers, side: side) {
+            NavigationLink {
+                SmartListScreen(library: library, title: L("Reproducciones recientes"), symbol: "arrow.counterclockwise",
+                                songs: songs, accent: accent, openPlayer: openPlayer, delete: { pendingDelete = $0 })
+            } label: { homeTitleNew(L("Reproducciones recientes"), chevron: true) }.buttonStyle(.plain)
+        }
+    }
+    private func homeRelatedNew(_ group: [HomeRecord], side: CGFloat) -> some View {
+        let related = Array(group.dropFirst())
+        return homeRailNew(related, side: side) {
+            if let anchor = group.first {
+                homeRecordLinkNew(anchor, context: group) {
+                    HStack(spacing: 10) {
+                        homeArtworkNew(anchor, side: 34).clipShape(RoundedRectangle(cornerRadius: 5))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L("Más como")).font(.system(size: 12)).foregroundStyle(.secondary)
+                            homeTitleNew(anchor.title, chevron: true)
+                        }
                     }
                 }
-                // El mix cambia una vez al día (semilla = fecha): favoritas y más escuchadas, orden fijo
-                // durante el día gracias a homeStableSeed (el hashValue de Swift varía en cada ejecución).
-                // La semilla se calcula UNA vez por canción y se ordena por ella (no se re-hashea en cada
-                // comparación del sort).
-                var pool: [UUID: Song] = [:]
-                for song in library.songs where song.favorite == true { pool[song.id] = song }
-                for song in top { pool[song.id] = song }
-                if pool.count >= 8 {
-                    let decorated = pool.values.map { (seed: homeStableSeed("\($0.id.uuidString)|\(dayStamp)"), song: $0) }
-                    newMix = Array(decorated.sorted { $0.seed < $1.seed }.prefix(25).map { $0.song })
-                }
-                // b144: tarjetas extra que ROTAN por cubo de 3 horas (antes eran siempre las mismas cuatro):
-                // mix de artistas, mix de género y «Para volver a escuchar». Solo canciones de tu biblioteca.
-                var byArtist: [String: [Song]] = [:]
-                var byGenre: [String: [Song]] = [:]
-                for song in library.songs {
-                    byArtist[ArtistCredit.primary(song.displayArtist), default: []].append(song)
-                    if let genre = song.genre, !genre.isEmpty { byGenre[genre, default: []].append(song) }
-                }
-                func shuffled(_ songs: [Song], _ salt: String) -> [Song] {
-                    songs.map { (seed: homeStableSeed("\($0.id.uuidString)|\(dayStamp)|\(salt)"), song: $0) }.sorted { $0.seed < $1.seed }.map { $0.song }
-                }
-                var extra: [RecCard] = []
-                let artistPool = byArtist.filter { $0.value.count >= 4 && $0.key != "Archivo local" && !$0.key.isEmpty }.keys.sorted()
-                let pickedArtists = artistPool.map { (seed: homeStableSeed("\($0)|\(dayStamp)"), name: $0) }.sorted { $0.seed < $1.seed }.prefix(2).map { $0.name }
-                for (offset, name) in pickedArtists.enumerated() {
-                    let hue = Double(homeStableSeed("\(name)") % 100) / 100
-                    extra.append(RecCard(id: "mixartista\(offset)", title: LF("Mix de %@", name), songs: Array(shuffled(byArtist[name] ?? [], "a").prefix(25)),
-                                         colors: [Color(hue: hue, saturation: 0.35, brightness: 0.52), Color(white: 0.14)]))
-                }
-                let genrePool = byGenre.filter { $0.value.count >= 6 }.keys.sorted()
-                if let genre = genrePool.map({ (seed: homeStableSeed("\($0)|\(dayStamp)|g"), name: $0) }).sorted(by: { $0.seed < $1.seed }).first?.name {
-                    let hue = Double(homeStableSeed("\(genre)") % 100) / 100
-                    extra.append(RecCard(id: "mixgenero", title: LF("Mix de %@", genre), songs: Array(shuffled(byGenre[genre] ?? [], "g").prefix(25)),
-                                         colors: [Color(hue: hue, saturation: 0.35, brightness: 0.5), Color(white: 0.14)]))
-                }
-                let rest = library.songs.filter { ListeningStats.shared.tracks[ListeningStats.key(title: $0.displayTitle, artist: $0.displayArtist)] != nil && $0.favorite != true }
-                if rest.count >= 8 {
-                    extra.append(RecCard(id: "volver", title: L("Para volver a escuchar"), songs: Array(shuffled(rest, "r").prefix(25)),
-                                         colors: [Color(hue: 0.52, saturation: 0.3, brightness: 0.5), Color(white: 0.14)]))
-                }
-                homeRecsCache.extra = extra
-                // 4.0.0 b199 (BUILD 9, petición suya: «tipo lo de Spotify, que hace playlist para ti
-                // de este artista nuevo para ti o mucho más»): MUCHAS mezclas, calculadas una vez por
-                // visita dentro del mismo caché que el resto de Inicio. Una por artista con suficientes
-                // canciones (los más escuchados primero), una por género, favoritas y joyas olvidadas.
-                // Solo datos reales de tu biblioteca y tus escuchas; sin IA y sin servidor.
-                func artistSeconds(_ name: String) -> Double {
-                    (byArtist[name] ?? []).reduce(0) { $0 + (ListeningStats.shared.tracks[ListeningStats.key(title: $1.displayTitle, artist: $1.displayArtist)]?.seconds ?? 0) }
-                }
-                var artistMixes: [RecCard] = []
-                // b201 (feedback suyo: «muy repetitivas, haz más»): tope subido de 40 a 60 y la lista
-                // ROTA con el cubo de 3 horas, así no salen siempre los mismos artistas a la cabeza.
-                let ranked = artistPool.sorted(by: { artistSeconds($0) > artistSeconds($1) }).prefix(60).map { $0 }
-                let offset = ranked.isEmpty ? 0 : dayStamp % ranked.count
-                for name in (Array(ranked.dropFirst(offset)) + Array(ranked.prefix(offset))) {
-                    let hue = Double(homeStableSeed("\(name)") % 100) / 100
-                    artistMixes.append(RecCard(id: "mixart-\(name)", title: LF("Mix de %@", name), songs: Array(shuffled(byArtist[name] ?? [], "am").prefix(30)),
-                                               colors: [Color(hue: hue, saturation: 0.35, brightness: 0.52), Color(white: 0.14)]))
-                }
-                homeRecsCache.artistMixes = artistMixes
-                var genreMixes: [RecCard] = []
-                for genre in genrePool.prefix(15) {
-                    let hue = Double(homeStableSeed("\(genre)") % 100) / 100
-                    genreMixes.append(RecCard(id: "mixgen-\(genre)", title: LF("Mix de %@", genre), songs: Array(shuffled(byGenre[genre] ?? [], "gm").prefix(30)),
-                                              colors: [Color(hue: hue, saturation: 0.35, brightness: 0.5), Color(white: 0.14)]))
-                }
-                homeRecsCache.genreMixes = genreMixes
-                var specialMixes: [RecCard] = []
-                if favorites.count >= 8 {
-                    specialMixes.append(RecCard(id: "mixfav", title: L("Tus favoritas"), songs: Array(shuffled(favorites, "f").prefix(30)),
-                                                colors: [Color(hue: 0.86, saturation: 0.32, brightness: 0.55), Color(white: 0.14)]))
-                }
-                let cutoff = Date().addingTimeInterval(-30 * 86400)
-                let forgotten = library.songs.filter { song in
-                    guard let stat = ListeningStats.shared.tracks[ListeningStats.key(title: song.displayTitle, artist: song.displayArtist)], stat.plays > 0 else { return false }
-                    return stat.last < cutoff
-                }
-                if forgotten.count >= 8 {
-                    specialMixes.append(RecCard(id: "mixjoyas", title: L("Joyas olvidadas"), songs: Array(shuffled(forgotten, "j").prefix(30)),
-                                                colors: [Color(hue: 0.55, saturation: 0.3, brightness: 0.5), Color(white: 0.14)]))
-                }
-                // b201 (feedback suyo): dos especiales más, con datos reales.
-                let repeated = library.songs.filter { (ListeningStats.shared.tracks[ListeningStats.key(title: $0.displayTitle, artist: $0.displayArtist)]?.replays ?? 0) > 0 }
-                if repeated.count >= 6 {
-                    specialMixes.append(RecCard(id: "mixrepetidas", title: L("Tus repetidas"), songs: Array(shuffled(repeated, "rep").prefix(30)),
-                                                colors: [Color(hue: 0.08, saturation: 0.34, brightness: 0.55), Color(white: 0.14)]))
-                }
-                let collabs = library.songs.filter { ArtistCredit.names($0.displayArtist).count >= 2 }
-                if collabs.count >= 8 {
-                    specialMixes.append(RecCard(id: "mixcolabs", title: L("Mix de colaboraciones"), songs: Array(shuffled(collabs, "col").prefix(30)),
-                                                colors: [Color(hue: 0.78, saturation: 0.3, brightness: 0.52), Color(white: 0.14)]))
-                }
-                homeRecsCache.specialMixes = specialMixes
             }
-            homeRecsCache.revision = library.songsRevision
-            homeRecsCache.day = dayStamp
-            homeRecsCache.visit = homeVisit
-            homeRecsCache.albumRecs = newRecs
-            if !ListeningStats.enabled { homeRecsCache.extra = []; homeRecsCache.artistMixes = []; homeRecsCache.genreMixes = []; homeRecsCache.specialMixes = [] }
-            homeRecsCache.dailyMix = newMix
         }
-        // 4.0.0 b138 (punto 3): el orden por gustos del streaming recorria TODAS las estadisticas y
-        // 28 dias de calendario DOS veces en cada render de Inicio. Ahora se calcula una vez por visita
-        // o cuando cambia el catalogo.
-        let tasteKey = "\(homeVisit)|\(streamingHome.tracks.count)|\(streamingHome.tracks.first?.id ?? "")|\(streamingHome.tracks.last?.id ?? "")"
-        if homeRecsCache.tasteKey != tasteKey {
-            homeRecsCache.tasteA = ListeningStats.shared.tasteOrderedOnline(Array(streamingHome.tracks.prefix(12)))
-            homeRecsCache.tasteB = ListeningStats.shared.tasteOrderedOnline(Array(streamingHome.tracks.dropFirst(12).prefix(18)))
-            homeRecsCache.tasteKey = tasteKey
+    }
+    private func homeSelectRadioNew(_ station: RadioStation) {
+        Haptics.select()
+        let radio = RadioPlayer.shared
+        if radio.station != station || !radio.isActive {
+            var ids = (UserDefaults.standard.string(forKey: "radio.recents.v1") ?? "").split(separator: "|").map(String.init)
+            ids.removeAll { $0 == station.id }
+            ids.insert(station.id, at: 0)
+            UserDefaults.standard.set(ids.prefix(8).joined(separator: "|"), forKey: "radio.recents.v1")
         }
-        let albumRecs = homeRecsCache.albumRecs
-        let dailyMix = homeRecsCache.dailyMix
-        var cards: [RecCard] = []
-        // 3.0.0 Alpha 11.4: brillo opaco derivado del Marfil (sin opacity): el translucido dejaba ver Inicio
-		// detras del destino y lavaba la tarjeta; el molde lleva color medio opaco y texto blanco.
-		if !novedades.isEmpty { cards.append(RecCard(id: "novedades", title: L("Novedades en la biblioteca"), songs: novedades, colors: [Color(red: 0.62, green: 0.58, blue: 0.46), Color(white: 0.16)])) }
-        if !top.isEmpty { cards.append(RecCard(id: "top", title: L("Tus más escuchadas"), songs: top, colors: [Color(hue: 0.62, saturation: 0.28, brightness: 0.55), Color(white: 0.14)])) }
-        if !neverPlayed.isEmpty { cards.append(RecCard(id: "nunca", title: L("Nunca reproducidas"), songs: Array(neverPlayed.map { (seed: homeStableSeed("\($0.id.uuidString)|\(dayStamp)|n"), song: $0) }.sorted { $0.seed < $1.seed }.prefix(25).map { $0.song }), colors: [Color(hue: 0.36, saturation: 0.30, brightness: 0.45), Color(white: 0.14)])) }
-        // El mix diario es una tarjeta más de «Recomendado para ti» (misma fila que las demás).
-        if !dailyMix.isEmpty { cards.append(RecCard(id: "mixdiario", title: L("Tu mix de hoy"), songs: dailyMix, colors: [Color(hue: 0.09, saturation: 0.35, brightness: 0.55), Color(white: 0.14)])) }
-        cards.append(contentsOf: homeRecsCache.extra)
-        let hidden = homeHidden
-        return ScrollView {
-            // 3.2 beta 4: LazyVStack — las secciones fuera de pantalla no se construyen hasta hacer scroll.
-            // Antes TODO Inicio (secciones locales + streaming, cientos de vistas) se construía de golpe en cada
-            // publicación, justo cuando el usuario cambia de pestaña. Mismo diseño, menos trabajo por frame.
-            LazyVStack(alignment: .leading, spacing: 30) {
-                // 3.2 beta 4: saludo según la hora del día, como en la referencia (Spotify), encima de los accesos rápidos.
-                Text(homeGreeting).font(.title2.weight(.bold)).padding(.horizontal, 16)
-                // 3.2 beta: cabecera de Inicio estilo Spotify: accesos rápidos (pastillas) y rejilla de 2 columnas con lo último que escuchaste.
-                homeQuickAccess(recent: recent, favorites: favorites, fallback: novedades)
-                // 4.0.0 b185 (BUILD 8 punto 1): tarjeta del Wrapped (temporada: dic–ene), solo con datos.
-                if WrappedReport.inSeason, ListeningStats.enabled, ListeningStats.shared.totalPlays > 0 {
-                    Button {
-                        if let r = WrappedReport.build(stats: ListeningStats.shared, library: library) { wrappedReport = r; wrappedOpen = true }
-                    } label: { WrappedBannerLabel(accent: accent, year: WrappedReport.seasonYear()) }
-                        .buttonStyle(MusixPressStyle())
-                }
-                // 4.0.0 b143 (BUILD 3, puntos 1 y 2): «Descubre por género» sale justo bajo los accesos rapidos y ya no depende de que la seccion
-                // «Nunca reproducidos» este visible (antes colgaba de ella al final de Inicio y desaparecia si la ocultabas). Con los generos que traen
-                // los archivos + los que rellena iTunes; mientras iTunes los busca se ve un aviso con progreso en vez de nada.
-                if !homeInputsCache.genreReps.isEmpty { homeGenreShelf(homeInputsCache.genreReps) }
-                else if library.genreFilling { homeGenreSearching }
-                homeArtistsShelf
-                ForEach(homeOrder) { section in
-                    if !hidden.contains(section) {
-                        switch section {
-                        case .recomendado:
-                            if !cards.isEmpty || (streamingIntegrated && (!streamingHome.tracks.isEmpty || !streamingHome.albums.isEmpty)) {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text(L("Recomendado para ti")).font(.title2.weight(.bold)).padding(.horizontal, 16)
-                                    // 3.2 beta 5: raíl editorial paginado — una tarjeta casi a todo lo ancho y la siguiente
-                                    // asoma. Las sugerencias de streaming van INTERCALADAS en el mismo raíl con la misma
-                                    // tarjeta editorial (requisito de integración conservado: no son un bloque aparte).
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        // b223 (punto 9, «Para ti se ve encogido/roto»): con LazyHStack el
-                                        // containerRelativeFrame de las tarjetas mide contra el contenedor perezoso
-                                        // y salen estrechas o rotas; con HStack (pocas tarjetas, baratas) miden el
-                                        // 80 % del ancho visible del raíl, como siempre debió ser.
-                                        HStack(alignment: .top, spacing: 14) {
-                                            ForEach(0..<max(cards.count, streamingIntegrated ? min(3, streamingHome.albums.count) : 0), id: \.self) { index in
-                                                if index < cards.count {
-                                                    let card = cards[index]
-                                                    NavigationLink {
-                                                        HomeMixScreen(library: library, title: card.title, songs: card.songs, colors: card.colors, accent: accent,
-                                                                      openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                                            // 3.0.0 Alpha 11.7: zoom desde la tarjeta, como en la referencia.
-                                                            .modifier(ZoomDestModifier(id: card.id, ns: homeNS))
-                                                    } label: { recHero(card).modifier(ZoomSourceModifier(id: card.id, ns: homeNS)) }
-                                                    .buttonStyle(MusixPressStyle())
-                                                    // 3.2 beta 5: play de la tarjeta (misma acción que el «Reproducir» de su menú) sin abrir la ficha.
-                                                    .overlay(alignment: .bottomTrailing) {
-                                                        Button {
-                                                            Haptics.select(); library.shuffle = false
-                                                            if let first = card.songs.first { library.play(first, in: card.songs) }
-                                                            openPlayer()
-                                                        } label: {
-                                                            Image(systemName: "play.fill").font(.body.weight(.bold)).foregroundStyle(.black)
-                                                                .frame(width: 50, height: 50).background(accent, in: Circle())
-                                                                .contentShape(Circle())
-                                                        }
-                                                        .buttonStyle(MusixPressStyle())
-                                                        .padding(14)
-                                                        .accessibilityLabel(L("Reproducir"))
-                                                    }
-                                                    .contextMenu {
-                                                        Button { Haptics.select(); library.shuffle = false; if let first = card.songs.first { library.play(first, in: card.songs) } } label: { Label("Reproducir", systemImage: "play.fill") }
-                                                    } preview: {
-                                                        previewCard(image: card.songs.first.flatMap { library.artwork[$0.id] }, round: false, title: card.title,
-                                                                    subtitle: homeArtistLine(card.songs, max: 4), third: LF("%lld canciones", card.songs.count))
-                                                    }
-                                                }
-                                                if streamingIntegrated, index < streamingHome.albums.count {
-                                                    let album = streamingHome.albums[index]
-                                                    NavigationLink { ArtistAlbumScreen(library: library, album: album, accent: accent, channel: nil) } label: {
-                                                        streamHero(title: album.title, subtitle: album.artist, artwork: album.artworkURL)
-                                                    }.buttonStyle(MusixPressStyle())
-                                                }
-                                                // 0.5.7 (petición suya: «mejora cómo se ponen las canciones online en Inicio»):
-                                                // una CANCIÓN online ya no ocupa una tarjeta editorial gigante de álbum; las
-                                                // canciones online van en su raíl propio dentro de «Canciones para ti» /
-                                                // «Más por descubrir» (HomeSongPages). Los ÁLBUMES online sí conservan su héroe.
-                                            }
-                                        }
-                                        .scrollTargetLayout()
-                                        .padding(.horizontal, 16)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { radio.toggle(station) }
+    }
+    private func homeRadioNew(_ radios: [RadioStation], side: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            NavigationLink { RadioStationsView(accent: accent, open: openPlayer) } label: {
+                homeTitleNew(L("Emisoras para ti"), chevron: true)
+            }.buttonStyle(.plain).padding(.horizontal, 19)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 11) {
+                    ForEach(radios) { station in
+                        Button { homeSelectRadioNew(station) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ZStack {
+                                    Color(hue: station.hue, saturation: 0.45, brightness: 0.53)
+                                    ForEach(0..<4) { index in
+                                        Image(systemName: "chevron.right").font(.system(size: side * 0.56, weight: .thin))
+                                            .foregroundStyle(.white.opacity(0.13)).offset(x: CGFloat(index - 1) * side * 0.18)
                                     }
-                                    .scrollTargetBehavior(.viewAligned)
-                                }
-                                // 4.0.0 b199 (BUILD 9): debajo del raíl editorial van las estanterías de
-                                // mezclas estilo Spotify: por artista, por género, especiales y «Nuevo para ti».
-                                if !homeRecsCache.artistMixes.isEmpty { homeMixShelf(L("Mixes de tus artistas"), homeRecsCache.artistMixes) }
-                                if !homeRecsCache.genreMixes.isEmpty { homeMixShelf(L("Mixes por género"), homeRecsCache.genreMixes) }
-                                if !homeRecsCache.specialMixes.isEmpty { homeMixShelf(L("Hechos para ti"), homeRecsCache.specialMixes) }
-                                onlineMixShelf
-                            }
-                        case .recientes:
-                            if !recent.isEmpty {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    NavigationLink {
-                                        SmartListScreen(library: library, title: L("Canciones reproducidas recientemente"), symbol: "arrow.counterclockwise", songs: recent, accent: accent,
-                                                        openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                    } label: { homeHeader(L("Reproducido recientemente")).foregroundStyle(.primary) }
-                                    NavigationLink {
-                                        SmartListScreen(library: library, title: L("Canciones reproducidas recientemente"), symbol: "arrow.counterclockwise", songs: recent, accent: accent,
-                                                        openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                    } label: {
-                                        homeTile("arrow.counterclockwise", L("Canciones reproducidas recientemente"), L("Lista") + " · " + LF("%lld canciones", recent.count))
-                                    }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
-                                    homeCoverRail(Array(recent.prefix(15)), in: recent)
-                                }
-                            }
-                        case .principales:
-                            if !top.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    NavigationLink {
-                                        SmartListScreen(library: library, title: L("Canciones principales"), symbol: "chart.bar.fill", songs: top, accent: accent,
-                                                        openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                    } label: { homeHeader(L("Canciones principales")).foregroundStyle(.primary) }
-                                    homeSongPages(Array(top.prefix(30)), in: top)
-                                }
-                            }
-                        case .favoritos:
-                            VStack(alignment: .leading, spacing: 12) {
-                                NavigationLink {
-                                    DetailSongScreen(library: library, title: L("Canciones favoritas"), favorites: true, headerSymbol: "star.fill", accent: accent,
-                                                     openPlayer: openPlayer, delete: { pendingDelete = $0 }).miniPlayerInset()
-                                } label: { homeHeader(L("Favoritos")).foregroundStyle(.primary) }
-                                NavigationLink {
-                                    DetailSongScreen(library: library, title: L("Canciones favoritas"), favorites: true, headerSymbol: "star.fill", accent: accent,
-                                                     openPlayer: openPlayer, delete: { pendingDelete = $0 }).miniPlayerInset()
-                                } label: {
-                                    homeTile("star.fill", L("Canciones favoritas"), L("Lista") + " · " + LF("%lld canciones", favorites.count))
-                                }.buttonStyle(MusixPressStyle()).padding(.horizontal, 16)
-                                if !favorites.isEmpty { homeCoverRail(Array(favorites.prefix(15)), in: favorites) }
-                            }
-                        case .nunca:
-                            if !neverPlayed.isEmpty {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    NavigationLink {
-                                        SmartListScreen(library: library, title: L("Nunca reproducidos"), symbol: "play.slash", glyph: false, songs: neverPlayed, accent: accent,
-                                                        openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                                    } label: { homeHeader(L("Nunca reproducidos")).foregroundStyle(.primary) }
-                                    homeSongPages(Array(neverPlayed.prefix(30)), in: neverPlayed)
-                                }
-                            }
-                        }
+                                    Text(station.name).font(.system(size: side * 0.14, weight: .bold))
+                                        .multilineTextAlignment(.center).padding(8)
+                                }.frame(width: side, height: side).clipped().clipShape(RoundedRectangle(cornerRadius: 6)).padding(.bottom, 5)
+                                Text(station.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                                Text(L("Emisora de radio")).font(.system(size: 12)).foregroundStyle(.secondary)
+                            }.frame(width: side, alignment: .leading).foregroundStyle(.white)
+                        }.buttonStyle(.plain)
                     }
-                    // 3.2 beta 4: las secciones de streaming dejan de ser un apendice al final de Inicio:
-                    // se ANCLAN entre las secciones editables. El anclaje depende de la POSICION en
-                    // homeOrder, no de si la seccion esta visible: ocultar Recientes o Favoritos no
-                    // borra ni duplica estas secciones, y reordenar las mueve con su ancla.
-                    if section == .recientes {
-                        if streamingIntegrated && !streamingHome.tracks.isEmpty {
-                            HomeSongPages(library: library, accent: accent, title: "Canciones para ti", local: Array(novedades.prefix(9)), online: homeRecsCache.tasteA, openPlayer: openPlayer)
-                        }
-                        // 3.0.0 Beta 2 (build 68): los álbumes recomendados van MÁS ABAJO y con tarjeta normal
-                        // (portada + título + artista, como en Biblioteca), pedido del usuario; datos del
-                        // HomeRecsCache (no se recalcula por render).
-                        if !albumRecs.isEmpty || (streamingIntegrated && !streamingHome.albums.isEmpty) {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Text(L("De artistas que escuchas mucho")).font(.title2.weight(.bold)).padding(.horizontal, 16)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 14) {
-                                        ForEach(albumRecs, id: \.key) { rec in
-                                            NavigationLink {
-                                                DetailSongScreen(library: library, title: rec.album, groupKey: rec.key, isAlbum: true, accent: accent,
-                                                                 openPlayer: openPlayer, delete: { pendingDelete = $0 }).miniPlayerInset()
-                                            } label: {
-                                                VStack(alignment: .leading, spacing: 6) {
-                                                    CoverView(image: rec.artworkSong.flatMap { library.artwork[$0.id] }, size: 150, accent: accent)
-                                                    Text(rec.album).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                                    Text(rec.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                                }.frame(width: 150, alignment: .leading)
-                                            }.buttonStyle(MusixPressStyle())
-                                            .contextMenu {
-                                                let albumPin = BiblioPin(kind: .album, value: rec.key)
-                                                Button { Haptics.select(); library.shuffle = false; let albumSongs = library.songs.filter { $0.albumGroupKey == rec.key }; if let first = albumSongs.first { library.play(first, in: albumSongs) } } label: { Label("Reproducir", systemImage: "play.fill") }
-                                                Button { Haptics.tap(); BiblioPins.toggle(albumPin) } label: {
-                                                    Label(BiblioPins.contains(albumPin) ? L("Dejar de fijar") : L("Fijar en Biblioteca"), systemImage: BiblioPins.contains(albumPin) ? "pin.slash" : "pin")
-                                                }
-                                            } preview: {
-                                                previewCard(image: rec.artworkSong.flatMap { library.artwork[$0.id] }, round: false, title: rec.album, subtitle: rec.artist, third: nil)
-                                            }
-                                        }
-                                        if streamingIntegrated {
-                                            ForEach(Array(streamingHome.albums.prefix(12))) { album in
-                                                NavigationLink { ArtistAlbumScreen(library: library, album: album, accent: accent, channel: nil) } label: {
-                                                    VStack(alignment: .leading, spacing: 6) {
-                                                        OnlineCover(url: album.artworkURL, image: nil, size: 150, accent: accent)
-                                                        Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                                        Text(album.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                                    }.frame(width: 150, alignment: .leading)
-                                                }.buttonStyle(MusixPressStyle())
-                                            }
-                                        }
-                                    }.padding(.horizontal, 16)
-                                }
-                            }
-                        }
-                    }
-                    if section == .favoritos {
-                        if streamingIntegrated {
-                            HomeStreamingLowerSections(library: library, accent: accent, openPlayer: openPlayer, delete: { pendingDelete = $0 })
-                        }
-                    }
-                }
-                if streamingIntegrated {
-                    HomeStreamingExplore(library: library, accent: accent, openPlayer: openPlayer)
-                    if streamingHome.tracks.count > 12 {
-                        HomeSongPages(library: library, accent: accent, title: "Más por descubrir", local: Array(neverPlayed.prefix(6)), online: homeRecsCache.tasteB, openPlayer: openPlayer)
-                    }
-                    if streamingHome.loading && streamingHome.tracks.isEmpty && streamingHome.albums.isEmpty { HomeLoadingRow() }
-                    if let error = streamingHome.failure { Text(error).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 16) }
-                }
-                if library.songs.isEmpty {
-                    Text(L("Importa canciones con el + de arriba de Biblioteca y aparecerán aquí."))
-                        .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 20)
-                }
-            }.padding(.vertical, 12)
-        }
-        .background(night).navigationTitle(L("Inicio"))
-        .toolbar {
-            // Marca pedida por el usuario: el logotipo (clave de sol aprobada) junto al nombre.
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    Image(musyxLogoImageName()).resizable().scaledToFit().frame(width: 24, height: 24)
-                    Text("Musyx").font(.headline.weight(.bold))
-                }.accessibilityElement(children: .combine).accessibilityLabel("Musyx")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                // 0.6.1 (pedido suyo): Cuenta es una hoja que sube desde abajo (referencia
-                // «Cuenta de Apple»), no una pantalla empujada.
-                Button { account = true } label: { MusyxAccountAvatar(accent: accent) }
-                    .accessibilityLabel(L("Tu cuenta y ajustes"))
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { editHome = true } label: { Label(L("Editar pantalla de inicio"), systemImage: "slider.horizontal.3") }
-                    // 3.2 final (corrección del usuario): Importar NO va en Inicio; vive solo en el + de Biblioteca.
-                } label: { Image(systemName: "ellipsis") }
-                    .accessibilityLabel(L("Opciones de Inicio"))
+                }.padding(.horizontal, 19)
             }
         }
+    }
+    private func reportButtonNew(year: Int, art: UIImage?, width: CGFloat, replay: Bool) -> some View {
+        Button {
+            if let report = WrappedReport.build(stats: ListeningStats.shared, library: library) {
+                wrappedReport = report
+                wrappedOpen = true
+            }
+        } label: { homeYearCardNew(year, art: art, width: width, replay: replay) }.buttonStyle(.plain)
+    }
+    private func homeBandOneNew(side: CGFloat, hero: CGFloat, essentials: [Song], recent: [Song], party: [HomeRecord], fan: (name: String, tracks: [HomeRecord])?, radio: [RadioStation], related: [HomeRecord]?, urban: [HomeRecord], albums: [HomeRecord], releases: [HomeRecord]) -> some View {
+        Group {
+            ForEach(homeOrder.filter { $0 == .recomendado || $0 == .recientes }) { section in
+                if !homeHidden.contains(section) {
+                    if section == .recomendado, !essentials.isEmpty || !albums.isEmpty {
+                        homeHeroRailNew(title: L("Top selecciones para ti"), essentials: essentials, albums: Array(albums.prefix(4)), width: hero)
+                    }
+                    if section == .recientes, !recent.isEmpty { homeRecentNew(recent, side: side) }
+                }
+            }
+            if !party.isEmpty { homeRailNew(L("De fiesta"), records: party, side: side) }
+            if let fan, !fan.tracks.isEmpty { homeRailNew(L("Descubre a") + " " + fan.name, records: fan.tracks, side: side) }
+            if !radio.isEmpty { homeRadioNew(radio, side: side) }
+            if let related { homeRelatedNew(related, side: side) }
+            if !urban.isEmpty { homeRailNew(L("Urbano latino"), records: urban, side: side) }
+            if !albums.isEmpty { homeHeroRailNew(title: L("Álbumes para ti"), essentials: [], albums: albums, width: hero) }
+            if !releases.isEmpty { homeRailNew(L("Novedades para ti"), records: releases, side: side) }
+        }
+    }
+    private func homeBandTwoNew(side: CGFloat, hero: CGFloat, contentWidth: CGFloat, fan: (name: String, tracks: [HomeRecord])?, related: [HomeRecord]?, genres: [String: [Song]], decade: [HomeRecord], annual: (year: Int, art: UIImage?, songs: [Song])?, top: [Song], favorites: [Song], neverPlayed: [Song]) -> some View {
+        Group {
+            if let annual {
+                VStack(alignment: .leading, spacing: 12) {
+                    homeTitleNew(L("Tu año en Musyx"))
+                    reportButtonNew(year: annual.year, art: annual.art, width: contentWidth, replay: false)
+                }.padding(.horizontal, 19)
+            }
+            if let songs = genres[L("Reggaetón")] { homeLocalSectionNew(L("Reggaetón"), symbol: "music.note", songs: songs, side: side) }
+            if let songs = genres[L("Pop español")] { homeLocalSectionNew(L("Pop español"), symbol: "music.note", songs: songs, side: side) }
+            if !decade.isEmpty { homeRailNew(L("Música Años 2010"), records: decade, side: side) }
+            if let fan, !fan.tracks.isEmpty { homeRailNew(L("Descubre a") + " " + fan.name, records: fan.tracks, side: side) }
+            if let songs = genres[L("Rap latino")] { homeLocalSectionNew(L("Rap latino"), symbol: "music.note", songs: songs, side: side) }
+            if let related { homeRelatedNew(related, side: side) }
+            ForEach([L("Pop latino"), L("Música latina"), L("Trap latino")], id: \.self) { genre in
+                if let songs = genres[genre] { homeLocalSectionNew(genre, symbol: "music.note", songs: songs, side: side) }
+            }
+            if let annual, !annual.songs.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    homeTitleNew(L("Replay: tu música favorita")).padding(.horizontal, 19)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        NavigationLink {
+                            SmartListScreen(library: library, title: L("Tus canciones favoritas de") + " " + String(annual.year),
+                                            symbol: "arrow.counterclockwise", songs: annual.songs, accent: accent,
+                                            openPlayer: openPlayer, delete: { pendingDelete = $0 })
+                        } label: { homeYearCardNew(annual.year, art: nil, width: hero, replay: true) }
+                            .buttonStyle(.plain).padding(.horizontal, 19)
+                    }
+                }
+            }
+            ForEach(homeOrder.filter { $0 != .recomendado && $0 != .recientes }) { section in
+                if !homeHidden.contains(section) {
+                    switch section {
+                    case .principales:
+                        if !top.isEmpty { homeLocalSectionNew(L("Canciones principales"), symbol: "chart.bar.fill", songs: top, side: side) }
+                    case .favoritos:
+                        if !favorites.isEmpty { homeLocalSectionNew(L("Favoritos"), symbol: "star.fill", songs: favorites, side: side) }
+                    case .nunca:
+                        if !neverPlayed.isEmpty { homeLocalSectionNew(L("Nunca reproducidos"), symbol: "play.slash", songs: neverPlayed, side: side) }
+                    default: EmptyView()
+                    }
+                }
+            }
+        }
+    }
+    private func inicioContent(_ catalog: IntegratedStreamingCatalog) -> some View {
+        let all = library.songs
+        let stats = ListeningStats.shared
+        let recent = library.homeHistory
+        let favorites = all.filter { $0.favorite == true }
+        let byKey = Dictionary(all.map { (ListeningStats.key(title: $0.displayTitle, artist: $0.displayArtist), $0) }, uniquingKeysWith: { first, _ in first })
+        let top = ListeningStats.enabled ? stats.topSongs(25).compactMap { byKey[ListeningStats.key(title: $0.title, artist: $0.artist)] } : []
+        let neverPlayed = ListeningStats.enabled ? all.filter { stats.tracks[ListeningStats.key(title: $0.displayTitle, artist: $0.displayArtist)] == nil } : []
+        let essentials = Array((top.isEmpty ? (favorites.isEmpty ? recent : favorites) : top).prefix(25))
+        let names = ListeningStats.enabled ? stats.topArtists(8).map { ArtistCredit.key($0.name) } : []
+        let preferred = Set(names)
+        let remoteAlbums = catalog.albums.map(HomeRecord.remoteAlbum)
+        let localAlbums = all.reversed().filter { $0.album?.isEmpty == false }.map(HomeRecord.localAlbum)
+        let albums = classifiedHomeRecords((localAlbums + remoteAlbums).filter { preferred.contains(ArtistCredit.key(ArtistCredit.primary($0.artist))) } + remoteAlbums + localAlbums)
+        let newReleases = homeExistingReleases.releases
+        let reviewedReleases = classifiedHomeRecords(newReleases.map(HomeRecord.remoteAlbum))
+        let byArtist = Dictionary(grouping: albums) { ArtistCredit.key(ArtistCredit.primary($0.artist)) }
+        let related = names.compactMap { byArtist[$0] }.filter { $0.count > 1 }
+        let fanMatches = onlineMixStore.cards.filter { $0.subtitle == L("Nuevo para ti") && !$0.tracks.isEmpty }
+        // Solo la afinidad que ya produjo Musyx. Sin atribuir un parecido a un artista concreto cuando el feed no conserva su origen.
+        let fans = fanMatches.prefix(2).map { (name: $0.title, tracks: classifiedHomeRecords($0.tracks.map(HomeRecord.remote))) }
+        let genres = Dictionary(grouping: all.filter { $0.genre?.isEmpty == false }) { ArtistCredit.key($0.genre ?? "") }
+        func matchingGenre(_ needles: [String]) -> [Song] {
+            let keys = genres.keys.sorted().filter { key in needles.contains { key.contains($0) } }
+            return keys.flatMap { genres[$0] ?? [] }
+        }
+        let urban = classifiedHomeRecords(matchingGenre(["urbano", "reggaeton", "trap latino"]).map(HomeRecord.local))
+        let party = classifiedHomeRecords(matchingGenre(["dance", "discoteca", "fiesta"]).map(HomeRecord.local))
+        let rawGenreRows: [(String, [Song])] = [
+            (L("Reggaetón"), matchingGenre(["reggaeton"])), (L("Pop español"), matchingGenre(["pop espanol", "pop en espanol"])),
+            (L("Rap latino"), matchingGenre(["rap latino", "hip hop latino"])), (L("Pop latino"), matchingGenre(["pop latino"])),
+            (L("Música latina"), matchingGenre(["musica latina", "latin music"])), (L("Trap latino"), matchingGenre(["trap latino"]))
+        ]
+        let genreRows = Dictionary(rawGenreRows.filter { !$0.1.isEmpty }, uniquingKeysWith: { first, _ in first })
+        let decade = catalog.albums.filter { album in Int(album.year).map { (2010...2019).contains($0) } ?? false }.map(HomeRecord.remoteAlbum)
+        let radioIDs = UserDefaults.standard.string(forKey: "radio.recents.v1")?.split(separator: "|").map(String.init) ?? []
+        let radioLookup = Dictionary(RadioCatalog.stations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let radios = radioIDs.prefix(8).compactMap { radioLookup[$0] }
+        let year = WrappedReport.seasonYear()
+        let yearKey = String(year)
+        let annualRanks = ListeningStats.enabled ? stats.tracks.values.filter { ($0.byYear[yearKey]?.plays ?? 0) > 0 }
+            .sorted { ($0.byYear[yearKey]?.plays ?? 0) > ($1.byYear[yearKey]?.plays ?? 0) } : []
+        let annualSongs = Array(annualRanks.compactMap { byKey[ListeningStats.key(title: $0.title, artist: $0.artist)] }.prefix(50))
+        let art = annualSongs.first.flatMap { library.artwork[$0.id] }
+        let annual: (year: Int, art: UIImage?, songs: [Song])? = WrappedReport.inSeason && !annualRanks.isEmpty ? (year, art, annualSongs) : nil
+        return GeometryReader { proxy in
+            let width = proxy.size.width
+            let hero = min(width * 0.625, 350)
+            let side = min(width * 0.408, 220)
+            ScrollViewReader { scroll in
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    HStack {
+                        Text(L("Inicio")).font(.system(size: 33, weight: .bold)).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button { account = true } label: { MusyxAccountAvatar(size: 40, accent: accent) }
+                            .buttonStyle(.plain).accessibilityLabel(L("Tu cuenta y ajustes"))
+                            .contextMenu { Button(L("Editar pantalla de inicio")) { editHome = true } }
+                    }.foregroundStyle(.white).padding(.horizontal, 19).padding(.bottom, -4)
+                    homeBandOneNew(side: side, hero: hero, essentials: essentials, recent: recent, party: party,
+                                   fan: fans.first, radio: radios, related: related.first, urban: urban, albums: albums, releases: reviewedReleases)
+                    #if MUSYX_VISUAL_TEST
+                    Color.clear.frame(height: 1).id("inicio-lower").accessibilityHidden(true)
+                    #endif
+                    homeBandTwoNew(side: side, hero: hero, contentWidth: max(1, width - 38), fan: fans.dropFirst().first,
+                                   related: related.dropFirst().first, genres: genreRows, decade: decade, annual: annual,
+                                   top: top, favorites: favorites, neverPlayed: neverPlayed)
+
+                    if all.isEmpty, albums.isEmpty {
+                        Text(L("Importa canciones con el + de arriba de Biblioteca y aparecerán aquí."))
+                            .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 19)
+                    }
+                }.padding(.top, 7).padding(.bottom, 22)
+            }.background(Color.black)
+            #if MUSYX_VISUAL_TEST
+            .task {
+                if UserDefaults.standard.bool(forKey: "inicioPreviewLower") {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    scroll.scrollTo("inicio-lower", anchor: .top)
+                }
+            }
+            #endif
+            }
+        }
+        .background(Color.black).toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $editHome) {
             EditHomeSheet(order: homeOrder, hidden: homeHidden) { newOrder, newHidden in
                 homeOrderRaw = newOrder.map(\.rawValue).joined(separator: ",")
                 homeHiddenRaw = newHidden.map(\.rawValue).sorted().joined(separator: ",")
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { miniPlayer }
+        .safeAreaInset(edge: .bottom, spacing: 0) { inicioMiniInsetNew }
+    }
+    @ViewBuilder private var inicioMiniInsetNew: some View {
+        #if os(iOS)
+        if #available(iOS 18.0, *), !usesNativeAccessory, sizeClass != .regular {
+            RadioPresence { radioOn in
+                if library.currentSong != nil || radioOn {
+                    MiniPlayerBar(library: library, accent: accent, open: openPlayer, inicioPresentation: true)
+                        .matchedTransitionSource(id: "nowPlaying", in: playerNS)
+                }
+            }
+        } else { miniPlayer }
+        #else
+        miniPlayer
+        #endif
     }
     /// Fila de la pantalla Biblioteca (icono, título, contador y cheurón), como en las referencias.
     private func bibliotecaRow<Destination: View>(icon: String, title: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
@@ -2225,7 +2232,8 @@ struct ContentView: View {
             .tabBarMinimizeBehavior(effectiveReduceMotion ? .never : .onScrollDown) // restored: the bar collapses on scroll with the two side circles; the player stays present (never removed)
             .tabViewBottomAccessory {
                 NativeMiniPlayerBar(library: library, accent: accent, open: openPlayer, playerNS: playerNS,
-                                    chooseSong: { selectedTab = MainTab.biblioteca.rawValue })
+                                    chooseSong: { selectedTab = MainTab.biblioteca.rawValue },
+                                    inicioPresentation: selectedTab == MainTab.inicio.rawValue)
             }
     }
     #endif
@@ -2624,11 +2632,9 @@ struct ContentView: View {
         }
     }
     @State private var groupCache = GroupListCache()
-    @State private var homeVisit = 0
-    @State private var homeRecsCache = HomeRecsCache()
     /// 4.0.0 b199 (BUILD 9): mezclas de descubrimiento «Nuevo para ti» de Inicio (store compartido con Novedades desde b201).
     @ObservedObject private var onlineMixStore = OnlineMixStore.shared
-    @State private var homeInputsCache = HomeInputsCache()
+    @ObservedObject private var homeExistingReleases = NovedadesFeed.shared
     private func groupData(isAlbum: Bool) -> (groups: [String: [Song]], keys: [String]) {
         let sortRaw = isAlbum ? albumSort : artistSort
         if let hit = groupCache.entries[isAlbum], hit.revision == library.songsRevision, hit.sort == sortRaw { return (hit.groups, hit.keys) }
@@ -7250,7 +7256,9 @@ struct ArtistPhotoView: View {
                 CoverView(image: fallback, size: self.size, accent: accent, round: true)
             }
         }
+        #if !MUSYX_VISUAL_TEST
         .task { _ = store.image(forArtist: name, songs: songs) }
+        #endif
         // Mientras la vista es visible su clave no puede ser expulsada de la caché en memoria
         // (una expulsión la cambiaría por la carátula sin que .task volviera a dispararse).
         .onAppear { store.setActive(ArtistCredit.key(name), true) }
@@ -8813,13 +8821,14 @@ struct NativeMiniPlayerBar: View {
     let open: () -> Void
     let playerNS: Namespace.ID
     let chooseSong: () -> Void
+    var inicioPresentation = false
     @ObservedObject private var radio = RadioPlayer.shared
     var body: some View {
         Group {
             // 3.2 beta 2: also while a streaming song is loading or between tracks, so the player does not blink away.
             if library.currentSong != nil || radio.isActive || library.online.isActive {
                 MiniPlayerBar(library: library, accent: accent, open: open,
-                              systemAccessory: true, inline: placement == .inline)
+                              systemAccessory: true, inline: placement == .inline, inicioPresentation: inicioPresentation)
                     // 3.0.0 Alpha 11.4: el mini es la fuente del zoom al abrir el reproductor.
                     .matchedTransitionSource(id: "nowPlaying", in: playerNS)
             } else {
@@ -9175,10 +9184,18 @@ struct MiniPlayerBar: View {
     let open: () -> Void
     var systemAccessory = false
     var inline = false
+    var inicioPresentation = false
     var body: some View {
         Group {
             if systemAccessory {
-                controls.padding(.horizontal, 10).frame(height: 64)
+                controls.padding(.horizontal, inicioPresentation ? 12 : 10).frame(height: inicioPresentation ? 52 : 64)
+            } else if inicioPresentation {
+                controls.padding(.horizontal, 13).frame(height: 48)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.11), lineWidth: 0.8).allowsHitTesting(false) }
+                    .padding(.horizontal, 19).padding(.top, 4).padding(.bottom, 5)
+                    .onAppear { gate.barAppeared() }
+                    .onDisappear { gate.barGone() }
             } else {
                 controls.padding(.horizontal, 14)
                     .frame(height: 64).modifier(MusixGlass(accent: accent, capsule: true))
