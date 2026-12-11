@@ -10,7 +10,9 @@ import AVFoundation
 import AudioToolbox
 import MediaPlayer
 import AVKit
+#if !MUSYX_VISUAL_TEST
 import YouTubeKit
+#endif
 import JavaScriptCore
 import CryptoKit
 import WebKit
@@ -2903,11 +2905,15 @@ actor OnlineCatalog {
         }
     }
     private func kitAudio(_ id: String) async throws -> URL {
+        #if MUSYX_VISUAL_TEST
+        throw OnlineFailure.message("No disponible en la prueba visual.")
+        #else
         let streams = try await YouTube(videoID: id, useOAuth: false, allowOAuthCache: false, methods: [.local], clientSet: .music).streams
         guard let stream = streams.filterAudioOnly().filter({ $0.fileExtension == .m4a && $0.isNativelyPlayable }).highestAudioBitrateStream() else {
             throw OnlineFailure.message("sin flujo M4A compatible")
         }
         return stream.url
+        #endif
     }
 }
 
@@ -2924,6 +2930,9 @@ enum VideoStreamResolver {
     /// por trozos | Operación detenida»). La descarga usa el progresivo o vídeo+audio unidos en
     /// local; la REPRODUCCIÓN sigue igual (HLS permitido, lo reproduce AVPlayer tal cual).
     static func plan(videoID: String, allowHLS: Bool) async -> Plan? {
+        #if MUSYX_VISUAL_TEST
+        return nil
+        #else
         let yt = YouTube(videoID: videoID, useOAuth: false, allowOAuthCache: false, methods: [.local], clientSet: .standard)
         var found: [YouTubeKit.Stream] = []
         do { found = try await yt.streams } catch { found = [] }
@@ -2964,6 +2973,7 @@ enum VideoStreamResolver {
         }
         guard let video = chosenVideo, let audio = chosenAudio else { return nil }
         return .merged(video: video.url, audio: audio.url)
+        #endif
     }
     /// Une el vídeo y el audio remotos en un solo recurso reproducible. nil si algo falla (se cae al audio con carátula).
     static func mergedAsset(video: URL, audio: URL) async -> AVAsset? {

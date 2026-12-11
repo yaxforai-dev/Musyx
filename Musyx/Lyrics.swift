@@ -4,7 +4,9 @@ import Combine
 import Network
 import NaturalLanguage
 import AVFoundation
+#if !MUSYX_VISUAL_TEST
 import SherpaOnnx
+#endif
 #if canImport(SafariServices)
 import SafariServices
 #endif
@@ -1894,6 +1896,9 @@ enum LyricsWordAligner {
     /// UNA vez desde Ajustes > Letras con barra de progreso; si falta, se avisa claro y no se
     /// intenta nada: NUNCA cargando en silencio. La canción se procesa ENTERA, en orden.
     private static func recognize(url: URL, locale: Locale, hints: [String], onProgress: (@Sendable (Double) -> Void)?) async throws -> [Heard] {
+        #if MUSYX_VISUAL_TEST
+        throw Failure.unavailable
+        #else
         let lang: String = KrokoModel.langID(for: locale)
         guard KrokoModel.installed(lang) else { throw Failure.modelMissing(KrokoModel.name(for: lang)) }
         let samples: [Float] = try loadPCM16k(url: url)
@@ -1950,6 +1955,7 @@ enum LyricsWordAligner {
                 continuation.resume(throwing: Failure.tooSlow)
             }
         }
+        #endif
     }
     /// Convierte los tokens BPE del modelo en palabras con su tiempo. El marcador de inicio de
     /// palabra es «▁» (sentencepiece) o «Ġ» (byte-level). Si el modelo no da tiempos por token,

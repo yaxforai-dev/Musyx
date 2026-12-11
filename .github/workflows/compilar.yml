@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/MusyxBuild/Build/Products/Debug-iphonesimulator/Musyx.app"
           app_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
-          test "$app_id" = com.yax.musix.iphone
+          test "$app_id" = com.yax.musyx.iniciopreview
           xcrun simctl bootstatus "$MUSYX_SIM" -b
           xcrun simctl status_bar "$MUSYX_SIM" override --time 20:01 --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 80
           xcrun simctl install "$MUSYX_SIM" "$app"

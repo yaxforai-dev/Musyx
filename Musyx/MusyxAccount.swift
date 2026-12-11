@@ -1,6 +1,6 @@
 import Foundation
 import Combine
-#if canImport(ClerkKit)
+#if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
 import ClerkKit
 #endif
 
@@ -20,12 +20,12 @@ import ClerkKit
     @Published var justLinkedGoogle = false
     private init() {}
     static func configure() {
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         Clerk.configure(publishableKey: publishableKey)
         #endif
     }
     func refresh() async {
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         // Solo espera de arranque acotada, no polling de una web ni autenticación simulada.
         for _ in 0..<60 {
             if Clerk.shared.isLoaded || Task.isCancelled { break }
@@ -46,7 +46,7 @@ import ClerkKit
     func authenticate(username: String, password: String, create: Bool) async {
         guard !busy else { return }; busy = true; message = nil
         defer { busy = false }
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         do {
             let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, !password.isEmpty else { throw AccountError.emptyCredentials }
@@ -78,7 +78,7 @@ import ClerkKit
     func authenticateWithGoogle() async {
         guard !busy else { return }; busy = true; message = nil
         defer { busy = false }
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         do {
             let result = try await Clerk.shared.auth.signInWithOAuth(provider: .google)
             switch result {
@@ -110,7 +110,7 @@ import ClerkKit
         message = L("Este proyecto necesita la dependencia de cuenta configurada en Xcode.")
         #endif
     }
-    #if canImport(ClerkKit)
+    #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
     /// b229: completa el nombre de usuario que pide esta instancia cuando el alta viene de Google
     /// (Google no lo trae). Se deriva del correo y, si está pillado, se prueba con sufijo numérico.
     private func completeGoogleUsername(_ signUp: SignUp) async throws -> SignUp {
@@ -140,7 +140,7 @@ import ClerkKit
     func signOut() async {
         guard !busy else { return }; busy = true; message = nil
         defer { busy = false }
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         do {
             // Cierra este dispositivo, no todas las sesiones del usuario.
             if let session = Clerk.shared.session { try await Clerk.shared.auth.signOut(sessionId: session.id) }
@@ -153,7 +153,7 @@ import ClerkKit
     func closeDeletedAccountSession() async {
         if let userID { UserDefaults.standard.set(userID, forKey: "musyx.deletedAccountID") }
         userID = nil; username = nil
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         do {
             try await Clerk.reconfigure(publishableKey: Self.publishableKey)
             message = L("Esta cuenta ya no existe. Se ha cerrado la sesión en este dispositivo; tus archivos y datos locales se conservan.")
@@ -165,7 +165,7 @@ import ClerkKit
     func finishAccountDeletion() async {
         if let userID { UserDefaults.standard.set(userID, forKey: "musyx.deletedAccountID") }
         userID = nil; username = nil
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         do {
             // 1.7.1 reconfigure borra almacenamiento local y caché de tokens antes de reinstalar.
             try await Clerk.reconfigure(publishableKey: Self.publishableKey)
@@ -177,7 +177,7 @@ import ClerkKit
     }
     func token() async throws -> String {
         guard userID != nil else { throw AccountError.noSession }
-        #if canImport(ClerkKit)
+        #if canImport(ClerkKit) && !MUSYX_VISUAL_TEST
         guard let token = try await Clerk.shared.auth.getToken(), !token.isEmpty else { throw AccountError.noSession }
         return token
         #else
